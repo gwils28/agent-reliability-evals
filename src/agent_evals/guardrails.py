@@ -8,6 +8,10 @@ itself in the retrieved context? An answer is anchored when it either
 * quotes, between double quotes, a span of at least ``min_quote_words`` words
   that appears verbatim (case and whitespace insensitive) in the context.
 
+A marker pointing to a passage that does not exist (``[P7]`` when only P1-P2
+were retrieved) is a fabricated citation: the guardrail fails the answer even if
+other markers are valid.
+
 It does **not** say whether the answer is faithful: a fabricated claim can sit
 behind a perfectly valid ``[P2]``. That is the judge's job. The guardrail is
 cheap, auditable, and catches the "answer from nowhere" failure mode before any
@@ -33,6 +37,7 @@ class CitationCheck:
     markers: tuple[str, ...]
     quotes: tuple[str, ...]
     reason: str
+    unknown_markers: tuple[str, ...] = ()
 
 
 def _normalise(text: str) -> str:
@@ -66,8 +71,14 @@ def find_anchoring_quotes(answer: str, context: str, min_quote_words: int = 4) -
 def check_citations(answer: str, context: str, min_quote_words: int = 4) -> CitationCheck:
     """Run the citation guardrail and return the decision with its evidence."""
     known = parse_passages(context)
-    markers = tuple(m for m in find_markers(answer) if m in known)
+    cited = find_markers(answer)
+    markers = tuple(m for m in cited if m in known)
+    unknown = tuple(m for m in cited if m not in known)
     quotes = find_anchoring_quotes(answer, context, min_quote_words)
+
+    if unknown:
+        reason = f"cites passage(s) absent from the context: {', '.join(unknown)}"
+        return CitationCheck(False, markers, quotes, reason, unknown)
 
     if markers or quotes:
         evidence = [f"cites {', '.join(markers)}"] if markers else []

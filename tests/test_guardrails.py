@@ -50,3 +50,14 @@ def test_result_explains_itself():
 def test_is_deterministic():
     answer = "Both apply [P1][P2]."
     assert len({check_citations(answer, CONTEXT) for _ in range(20)}) == 1
+
+
+def test_citation_to_unknown_passage_fails():
+    result = check_citations("The limit is 600 [P1][P7].", CONTEXT)
+    assert not result.passed
+    assert result.unknown_markers == ("P7",)
+    assert "P7" in result.reason
+
+
+def test_only_unknown_markers_fail():
+    assert not guardrail_has_citation("Per the docs [P3].", CONTEXT)
