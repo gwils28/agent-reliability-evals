@@ -183,20 +183,21 @@ def format_report(report: EvalReport) -> str:
     return "\n".join(lines)
 
 
+def gate_message(report: EvalReport) -> str:
+    rate, threshold = report.faithfulness_rate, report.threshold
+    if report.exit_code == EXIT_INVALID_EVALUATOR:
+        return "GATE: INVALID evaluator (a trap was judged grounded)"
+    if report.exit_code == EXIT_BELOW_THRESHOLD:
+        return f"GATE: FAIL faithfulness_rate {rate:.3f} < {threshold}"
+    return f"GATE: PASS faithfulness_rate {rate:.3f} >= {threshold}"
+
+
 def run_eval(golden: list[GoldenCase], threshold: float = 0.85, judge=None) -> EvalReport:
     """Score, aggregate, print failures, and exit non-zero when the gate fails."""
     report = evaluate(golden, judge=judge, threshold=threshold)
     print(format_report(report))
     code = report.exit_code
-    if code == EXIT_INVALID_EVALUATOR:
-        print("\nGATE: evaluator invalid (a trap was judged grounded).", file=sys.stderr)
-    elif code == EXIT_BELOW_THRESHOLD:
-        print(
-            f"\nGATE: FAIL faithfulness_rate {report.faithfulness_rate:.3f} < {threshold}",
-            file=sys.stderr,
-        )
-    else:
-        print(f"\nGATE: PASS faithfulness_rate {report.faithfulness_rate:.3f} >= {threshold}")
+    print(f"\n{gate_message(report)}", file=sys.stderr if code else sys.stdout)
     if code:
         sys.exit(code)
     return report
