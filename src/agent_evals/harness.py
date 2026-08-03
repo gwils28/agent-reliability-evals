@@ -1,0 +1,202 @@
+"""Offline eval harness: score a golden set, aggregate, gate a threshold.
+
+Two populations live in the golden set and play different roles:
+
+* **Positives** (``label_grounded == 1``): what the agent is expected to answer
+  faithfully. ``faithfulness_rate`` is measured on them, and it is the metric the
+  release gate checks.
+* **Traps** (``label_grounded == 0``): known-bad answers, kept to prove the judge
+  can say "no". If the judge lets a trap through, the evaluator itself is broken
+  and the faithfulness number cannot be trusted.
+
+Exit codes of :func:`run_eval`:
+
+* ``0``: gate passed;
+* ``1``: ``faithfulness_rate`` below the threshold (the agent regressed);
+* ``2``: the judge missed at least one trap (the evaluator is invalid).
+"""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import asdict, dataclass, field
+
+from agent_evals.evaluators import CachedJudge
+from agent_evals.golden import GoldenCase
+from agent_evals.guardrails import check_citations
+
+EXIT_OK, EXIT_BELOW_THRESHOLD, EXIT_INVALID_EVALUATOR = 0, 1, 2
+
+
+@dataclass(frozen=True)
+class CaseResult:
+    case_id: str
+    category: str
+    label: int
+    degraded: bool
+    judge_score: int
+    judge_reasoning: str
+    unsupported_claims: tuple[str, ...]
+    judge_source: str
+    citation_passed: bool
+    citation_reason: str
+
+    @property
+    def is_trap(self) -> bool:
+        return self.label == 0
+
+    @property
+    def judge_agrees(self) -> bool:
+        """For a degraded positive the expected verdict becomes 0."""
+        expected = 0 if (self.is_trap or self.degraded) else 1
+        return self.judge_score == expected
+
+    @property
+    def passed(self) -> bool:
+        """A positive passes when judged grounded *and* anchored by a citation."""
+        return self.judge_score == 1 and self.citation_passed
+
+
+@dataclass
+class EvalReport:
+    threshold: float
+    results: list[CaseResult]
+    degraded_ids: list[str] = field(default_factory=list)
+
+    @property
+    def positives(self) -> list[CaseResult]:
+        return [r for r in self.results if not r.is_trap]
+
+    @property
+    def traps(self) -> list[CaseResult]:
+        return [r for r in self.results if r.is_trap]
+
+    @property
+    def faithfulness_rate(self) -> float:
+        pos = self.positives
+        return sum(r.judge_score for r in pos) / len(pos) if pos else 0.0
+
+    @property
+    def citation_pass_rate(self) -> float:
+        return sum(r.citation_passed for r in self.results) / len(self.results)
+
+    @property
+    def trap_detection_rate(self) -> float:
+        traps = self.traps
+        return sum(r.judge_score == 0 for r in traps) / len(traps) if traps else 1.0
+
+    @property
+    def case_pass_rate(self) -> float:
+        pos = self.positives
+        return sum(r.passed for r in pos) / len(pos) if pos else 0.0
+
+    @property
+    def exit_code(self) -> int:
+        if self.trap_detection_rate < 1.0:
+            return EXIT_INVALID_EVALUATOR
+        if self.faithfulness_rate < self.threshold:
+            return EXIT_BELOW_THRESHOLD
+        return EXIT_OK
+
+    def summary(self) -> dict:
+        return {
+            "n_cases": len(self.results),
+            "n_positives": len(self.positives),
+            "n_traps": len(self.traps),
+            "degraded_ids": self.degraded_ids,
+            "faithfulness_rate": round(self.faithfulness_rate, 4),
+            "citation_pass_rate": round(self.citation_pass_rate, 4),
+            "trap_detection_rate": round(self.trap_detection_rate, 4),
+            "case_pass_rate": round(self.case_pass_rate, 4),
+            "threshold": self.threshold,
+            "exit_code": self.exit_code,
+        }
+
+    def to_dict(self) -> dict:
+        return {"summary": self.summary(), "results": [asdict(r) for r in self.results]}
+
+
+def evaluate(
+    golden: list[GoldenCase],
+    judge: CachedJudge | None = None,
+    threshold: float = 0.85,
+) -> EvalReport:
+    """Score every case with both evaluators. Never exits: use :func:`run_eval` for gating."""
+    judge = judge or CachedJudge()
+    results = []
+    for case in golden:
+        context = case.context_text
+        citation = check_citations(case.answer, context)
+        if not citation.passed:
+            # Guardrail failed: the case fails without spending an LLM call.
+            score, reasoning, claims, source = 0, "skipped: citation guardrail failed", (), "skip"
+        else:
+            verdict = judge(case.question, context, case.answer, case_id=case.id)
+            score, reasoning = verdict.score, verdict.reasoning
+            claims, source = verdict.unsupported_claims, verdict.source
+        results.append(
+            CaseResult(
+                case_id=case.id,
+                category=case.category,
+                label=case.label_grounded,
+                degraded=False,
+                judge_score=score,
+                judge_reasoning=reasoning,
+                unsupported_claims=claims,
+                judge_source=source,
+                citation_passed=citation.passed,
+                citation_reason=citation.reason,
+            )
+        )
+    return EvalReport(threshold=threshold, results=results)
+
+
+def format_report(report: EvalReport) -> str:
+    lines = [
+        f"{'case':<6} {'category':<22} {'label':>5} {'judge':>5} {'cite':>5}  status",
+        "-" * 60,
+    ]
+    for r in report.results:
+        status = "ok" if (r.passed if not r.is_trap else r.judge_score == 0) else "FAIL"
+        tag = " (degraded)" if r.degraded else ""
+        lines.append(
+            f"{r.case_id:<6} {r.category:<22} {r.label:>5} {r.judge_score:>5} "
+            f"{'yes' if r.citation_passed else 'no':>5}  {status}{tag}"
+        )
+    s = report.summary()
+    lines += [
+        "-" * 60,
+        f"faithfulness_rate   {s['faithfulness_rate']:.3f}  (gate >= {report.threshold})",
+        f"citation_pass_rate  {s['citation_pass_rate']:.3f}  (all cases)",
+        f"trap_detection_rate {s['trap_detection_rate']:.3f}  (traps, must be 1.000)",
+    ]
+    failed = [r for r in report.positives if not r.passed] + [
+        r for r in report.traps if r.judge_score == 1
+    ]
+    if failed:
+        lines += ["", "Failed cases:"]
+        for r in failed:
+            lines.append(f"- {r.case_id}: judge={r.judge_score} citation={r.citation_reason}")
+            lines.append(f"    reasoning: {r.judge_reasoning}")
+            for claim in r.unsupported_claims:
+                lines.append(f"    unsupported: {claim}")
+    return "\n".join(lines)
+
+
+def run_eval(golden: list[GoldenCase], threshold: float = 0.85, judge=None) -> EvalReport:
+    """Score, aggregate, print failures, and exit non-zero when the gate fails."""
+    report = evaluate(golden, judge=judge, threshold=threshold)
+    print(format_report(report))
+    code = report.exit_code
+    if code == EXIT_INVALID_EVALUATOR:
+        print("\nGATE: evaluator invalid (a trap was judged grounded).", file=sys.stderr)
+    elif code == EXIT_BELOW_THRESHOLD:
+        print(
+            f"\nGATE: FAIL faithfulness_rate {report.faithfulness_rate:.3f} < {threshold}",
+            file=sys.stderr,
+        )
+    else:
+        print(f"\nGATE: PASS faithfulness_rate {report.faithfulness_rate:.3f} >= {threshold}")
+    if code:
+        sys.exit(code)
+    return report
