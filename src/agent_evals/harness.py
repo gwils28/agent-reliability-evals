@@ -126,24 +126,21 @@ def evaluate(
     results = []
     for case in golden:
         context = case.context_text
+        # Both evaluators always run. Skipping the judge when the guardrail fails
+        # saves a call but conflates two metrics: a faithful, uncited answer would
+        # count as unfaithful. The case still fails through ``CaseResult.passed``.
         citation = check_citations(case.answer, context)
-        if not citation.passed:
-            # Guardrail failed: the case fails without spending an LLM call.
-            score, reasoning, claims, source = 0, "skipped: citation guardrail failed", (), "skip"
-        else:
-            verdict = judge(case.question, context, case.answer, case_id=case.id)
-            score, reasoning = verdict.score, verdict.reasoning
-            claims, source = verdict.unsupported_claims, verdict.source
+        verdict = judge(case.question, context, case.answer, case_id=case.id)
         results.append(
             CaseResult(
                 case_id=case.id,
                 category=case.category,
                 label=case.label_grounded,
                 degraded=False,
-                judge_score=score,
-                judge_reasoning=reasoning,
-                unsupported_claims=claims,
-                judge_source=source,
+                judge_score=verdict.score,
+                judge_reasoning=verdict.reasoning,
+                unsupported_claims=verdict.unsupported_claims,
+                judge_source=verdict.source,
                 citation_passed=citation.passed,
                 citation_reason=citation.reason,
             )
