@@ -37,6 +37,13 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="judge cache mode; replay never calls the API (default: auto)",
     )
+    run.add_argument(
+        "--degrade",
+        type=int,
+        default=0,
+        metavar="K",
+        help="replace the answers of K positives by their degraded version",
+    )
     run.add_argument("--json", type=Path, help="also write the full report as JSON")
     return parser
 
@@ -44,8 +51,13 @@ def build_parser() -> argparse.ArgumentParser:
 def cmd_run(args: argparse.Namespace) -> int:
     golden = load_golden(args.golden)
     try:
-        report = evaluate(golden, judge=CachedJudge(mode=args.mode), threshold=args.threshold)
-    except JudgeError as exc:
+        report = evaluate(
+            golden,
+            judge=CachedJudge(mode=args.mode),
+            threshold=args.threshold,
+            n_degraded=args.degrade,
+        )
+    except (JudgeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_JUDGE_ERROR
     print(format_report(report))

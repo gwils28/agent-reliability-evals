@@ -116,13 +116,31 @@ class EvalReport:
         return {"summary": self.summary(), "results": [asdict(r) for r in self.results]}
 
 
+def degrade(golden: list[GoldenCase], k: int) -> tuple[list[GoldenCase], list[str]]:
+    """Swap the answer of the first ``k`` positives for their ``degraded_answer``.
+
+    Simulates a release that got worse: the questions and contexts are unchanged,
+    only the agent's answers now contain unsupported claims.
+    """
+    candidates = [c for c in golden if not c.is_trap and c.degraded_answer]
+    if k > len(candidates):
+        raise ValueError(f"only {len(candidates)} cases have a degraded answer, asked for {k}")
+    chosen = {c.id for c in candidates[:k]}
+    cases = [
+        c.model_copy(update={"answer": c.degraded_answer}) if c.id in chosen else c for c in golden
+    ]
+    return cases, [c.id for c in golden if c.id in chosen]
+
+
 def evaluate(
     golden: list[GoldenCase],
     judge: CachedJudge | None = None,
     threshold: float = 0.85,
+    n_degraded: int = 0,
 ) -> EvalReport:
     """Score every case with both evaluators. Never exits: use :func:`run_eval` for gating."""
     judge = judge or CachedJudge()
+    golden, degraded_ids = degrade(golden, n_degraded) if n_degraded else (golden, [])
     results = []
     for case in golden:
         context = case.context_text
@@ -136,7 +154,7 @@ def evaluate(
                 case_id=case.id,
                 category=case.category,
                 label=case.label_grounded,
-                degraded=False,
+                degraded=case.id in degraded_ids,
                 judge_score=verdict.score,
                 judge_reasoning=verdict.reasoning,
                 unsupported_claims=verdict.unsupported_claims,
@@ -145,7 +163,7 @@ def evaluate(
                 citation_reason=citation.reason,
             )
         )
-    return EvalReport(threshold=threshold, results=results)
+    return EvalReport(threshold=threshold, results=results, degraded_ids=degraded_ids)
 
 
 def format_report(report: EvalReport) -> str:
@@ -189,9 +207,11 @@ def gate_message(report: EvalReport) -> str:
     return f"GATE: PASS faithfulness_rate {rate:.3f} >= {threshold}"
 
 
-def run_eval(golden: list[GoldenCase], threshold: float = 0.85, judge=None) -> EvalReport:
+def run_eval(
+    golden: list[GoldenCase], threshold: float = 0.85, judge=None, n_degraded: int = 0
+) -> EvalReport:
     """Score, aggregate, print failures, and exit non-zero when the gate fails."""
-    report = evaluate(golden, judge=judge, threshold=threshold)
+    report = evaluate(golden, judge=judge, threshold=threshold, n_degraded=n_degraded)
     print(format_report(report))
     code = report.exit_code
     print(f"\n{gate_message(report)}", file=sys.stderr if code else sys.stdout)
