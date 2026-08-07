@@ -218,3 +218,34 @@ def run_eval(
     if code:
         sys.exit(code)
     return report
+
+
+# --- analyses used by the documentation ------------------------------------------
+
+
+def degradation_points(golden, judge, threshold: float = 0.85) -> list[tuple[int, float]]:
+    """``(k, faithfulness_rate)`` for every possible number of degraded answers."""
+    k_max = sum(1 for c in golden if not c.is_trap and c.degraded_answer)
+    return [
+        (k, evaluate(golden, judge=judge, threshold=threshold, n_degraded=k).faithfulness_rate)
+        for k in range(k_max + 1)
+    ]
+
+
+def evaluator_coverage(golden, judge) -> dict[str, dict[str, tuple[int, int]]]:
+    """How many cases of each failure mode each evaluator flags: ``(flagged, total)``."""
+    base = evaluate(golden, judge=judge)
+    k_max = sum(1 for c in golden if not c.is_trap and c.degraded_answer)
+    worst = evaluate(golden, judge=judge, n_degraded=k_max)
+    groups = {
+        "traps": base.traps,
+        "uncited": [r for r in base.results if r.category == "grounded_no_citation"],
+        "degraded": [r for r in worst.results if r.degraded],
+    }
+    return {
+        mode: {
+            "judge": (sum(r.judge_score == 0 for r in rs), len(rs)),
+            "citation": (sum(not r.citation_passed for r in rs), len(rs)),
+        }
+        for mode, rs in groups.items()
+    }
