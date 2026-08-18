@@ -204,3 +204,22 @@ def plot_evaluator_coverage(counts):
     ax.set_title(t("harness.coverage.title"))
     fig.tight_layout()
     return fig
+
+
+def kpi_tiles(items: list[tuple[str, str]]) -> str:
+    """Render ``(value, label)`` pairs as a row of stat tiles (HTML for Quarto pages)."""
+    tiles = "".join(
+        f'<div class="kpi"><div class="value">{value}</div><div class="label">{label}</div></div>'
+        for value, label in items
+    )
+    return f'<div class="kpi-row">{tiles}</div>'
+
+
+def report_tiles(report) -> str:
+    """Stat tiles for the four aggregate metrics of a harness run."""
+    s = report.summary()
+    keys = ["faithfulness_rate", "citation_pass_rate", "trap_detection_rate", "case_pass_rate"]
+    items = [(f"{s[k]:.2f}", t(f"harness.metric.{k}")) for k in keys]
+    gate = t("common.pass") if report.exit_code == 0 else t("common.fail")
+    items.append((f"exit {report.exit_code}", f"gate: {gate}"))
+    return kpi_tiles(items)

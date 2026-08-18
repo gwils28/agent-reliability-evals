@@ -1,5 +1,108 @@
 ---
-title: "Fiabilité & évaluation des agents"
+title: "Fiabilité & évaluation des agents LLM"
+subtitle: "Prouver qu'un agent tient en production : évaluations offline, LLM-as-judge, garde-fous et surveillance de dérive"
 ---
 
-En construction.
+::: {.tldr}
+**En bref.** Un agent qui réussit une démo n'est pas un agent fiable. Ce site montre, code à l'appui,
+comment construire la couche qui *prouve* la fiabilité : un **harness d'évaluation offline** qui bloque
+une release comme un test unitaire, un **juge LLM** binaire et auditable, un **garde-fou déterministe**,
+et une **surveillance de production sans vérité terrain**. Chaque figure est recalculée à partir du
+code du dépôt à chaque build.
+:::
+
+## Le problème : capacité n'est pas fiabilité
+
+Un benchmark mesure si un agent *peut* réussir une tâche (un essai, `pass@1`). La production a besoin
+de savoir s'il réussit *à chaque fois* (`pass^k`), sur des tâches plus longues, avec des entrées qui
+changent. Ces deux grandeurs divergent : Khanal et al. (2026) rappellent par exemple, à partir de
+τ-bench, un agent à 61 % de `pass@1` qui tombe à 25 % quand on exige le succès sur 8 essais.
+Le chapitre [Science de la fiabilité](reliability-science.qmd) détaille ce cadre.
+
+Trois conséquences structurent tout le site :
+
+1. **On évalue avant de livrer**, sur un jeu de cas labellisés qui contient des pièges, et la CI
+   refuse la release sous un seuil.
+2. **On valide l'évaluateur lui-même** : un juge qui dit « oui » à tout donne un score parfait et
+   ne mesure rien.
+3. **On surveille après la livraison**, sans labels, avec des signaux qui ne demandent pas de
+   vérité terrain, et chaque échec réel devient un nouveau cas de test.
+
+## La boucle complète
+
+```{mermaid}
+%%| fig-cap: "La boucle d'évaluation : du golden set à la production, et retour."
+flowchart LR
+  subgraph OFF["Offline (avant release)"]
+    G[(Golden set<br/>15 cas, 4 pièges)] --> H{Harness}
+    J[Juge LLM<br/>binaire] --> H
+    C[Garde-fou<br/>citation] --> H
+    H -->|faithfulness ≥ 0,85| OK[Release]
+    H -->|sous le seuil<br/>exit 1| KO[Bloquée]
+  end
+  subgraph ON["Online (production)"]
+    OK --> T[Trafic réel]
+    T --> S[Échantillon<br/>de traces]
+    S --> M[Juges sans référence<br/>+ signaux retrieval<br/>+ dérive des entrées]
+    M --> A{Alerte ?}
+    A -->|désaccord / échec| Q[File d'annotation]
+  end
+  Q -->|nouveau cas labellisé| G
+```
+
+## Le harness en un coup d'œil
+
+Le résultat ci-dessous est recalculé à chaque build du site, en rejouant le cache de verdicts du juge
+(aucun appel API, aucun coût) :
+
+```{python}
+#| echo: false
+#| output: asis
+from agent_evals.i18n import set_lang
+from agent_evals.golden import load_golden
+from agent_evals.evaluators import CachedJudge
+from agent_evals.harness import evaluate
+from agent_evals.plots import report_tiles
+
+set_lang("fr")
+report = evaluate(load_golden(), judge=CachedJudge(mode="replay"))
+print(report_tiles(report))
+```
+
+Les définitions exactes de ces métriques et la raison pour laquelle elles sont séparées sont dans le
+chapitre [Le harness](harness-lab.qmd).
+
+## Plan du site
+
+| Partie | Chapitre | Ce que vous en retirez |
+|---|---|---|
+| Concepts | [Science de la fiabilité](reliability-science.qmd) | `pass@k` contre `pass^k`, décroissance avec l'horizon, métriques RDC, VAF, GDS, MOP |
+| Concepts | [Pratiques d'évaluation](eval-practices.qmd) | Évals binaires, noter le résultat et non le chemin, types d'évaluateurs, checklist |
+| Offline | [Le golden set](golden-set.qmd) | Construire 15 cas dont 4 pièges, et pourquoi chaque piège existe |
+| Offline | [Le harness](harness-lab.qmd) | Juge LLM, garde-fou, agrégation, gate et codes de sortie |
+| Offline | [Fiabilité du juge](judge-reliability.qmd) | Reproductibilité sans `temperature`, accord avec l'humain, stabilité |
+| Production | [Surveillance de dérive](production-monitoring.qmd) | Signaux sans vérité terrain, alertes, boucle trace vers éval |
+| Référence | [Taxonomie de l'évaluation](evaluation-taxonomy.qmd) | La carte des dimensions et granularités (Yehudai et al.) |
+| Référence | [Glossaire](glossary.qmd) · [Sources](references.qmd) | Terminologie FR/EN, bibliographie |
+
+## Démarrer
+
+```bash
+git clone https://github.com/gwils28/agent-reliability-evals
+cd agent-reliability-evals
+make install          # uv sync
+make eval             # harness sur le golden set : exit 0
+make eval-degraded    # 4 réponses dégradées : exit 1
+make test             # tests unitaires + gate en pytest
+make docs             # ce site, en français et en anglais
+```
+
+Pour faire tourner le juge en direct (clé Anthropic requise, coût réel) :
+`uv run agent-evals run --mode live`.
+
+::: {.callout-note}
+## Comment lire ce site
+Chaque chapitre commence par un encadré « En bref » et se termine par « À retenir » et ses sources.
+Le code des figures est replié : cliquez sur « Code » pour le voir. Le lien en haut à droite ouvre la
+même page en anglais.
+:::
