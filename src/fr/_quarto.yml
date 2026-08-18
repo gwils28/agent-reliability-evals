@@ -1,0 +1,54 @@
+project:
+  type: website
+  output-dir: ../../fr
+  resources:
+    - shared/
+
+lang: fr
+
+website:
+  title: "Fiabilité & évaluation des agents"
+  description: "Évaluer, prouver et surveiller la fiabilité des agents LLM en production"
+  site-url: https://gwils28.github.io/agent-reliability-evals/fr/
+  repo-url: https://github.com/gwils28/agent-reliability-evals
+  repo-subdir: src/fr
+  repo-actions: [source, issue]
+  page-navigation: true
+  reader-mode: true
+  search: true
+  navbar:
+    right:
+      - text: "English"
+        href: https://gwils28.github.io/agent-reliability-evals/en/
+        id: lang-switch
+      - icon: github
+        href: https://github.com/gwils28/agent-reliability-evals
+  sidebar:
+    style: docked
+    collapse-level: 2
+    contents:
+      - index.qmd
+  page-footer:
+    left: "Wilson Goma, 2026. MIT License."
+    right: "Quarto"
+
+format:
+  html:
+    theme:
+      light: [cosmo, shared/styles.scss]
+    toc: true
+    toc-depth: 3
+    number-sections: false
+    code-fold: true
+    code-tools: true
+    code-copy: true
+    fig-align: center
+    fig-responsive: true
+    mermaid:
+      theme: neutral
+    include-after-body: shared/lang-switch.html
+
+execute:
+  echo: true
+  warning: false
+  freeze: false
