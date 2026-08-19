@@ -2,7 +2,7 @@
 PY := uv run
 LANGS := fr en
 
-.PHONY: install check lint format test eval eval-degraded docs docs-fr docs-en preview parity clean
+.PHONY: install check lint format test eval eval-degraded shared docs docs-fr docs-en site preview parity clean
 
 install:            ## Install runtime and dev dependencies
 	uv sync
@@ -29,8 +29,11 @@ eval-degraded:      ## Same run with degraded answers: must exit non-zero
 shared:             ## Copy shared assets into each language project
 	@for l in $(LANGS); do mkdir -p src/$$l/shared && cp -r src/shared/* src/$$l/shared/; done
 
-docs-%: shared      ## Render one language: make docs-fr / make docs-en
-	QUARTO_PYTHON=$(CURDIR)/.venv/bin/python quarto render src/$*
+docs-fr: shared     ## Render the French site into fr/
+	QUARTO_PYTHON=$(CURDIR)/.venv/bin/python quarto render src/fr
+
+docs-en: shared     ## Render the English site into en/
+	QUARTO_PYTHON=$(CURDIR)/.venv/bin/python quarto render src/en
 
 docs: docs-fr docs-en parity site   ## Render both languages and assemble _site/
 

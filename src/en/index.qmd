@@ -1,0 +1,107 @@
+---
+title: "Reliability & evaluation of LLM agents"
+subtitle: "Proving that an agent holds up in production: offline evals, LLM-as-judge, guardrails and drift monitoring"
+---
+
+::: {.tldr}
+**TL;DR.** An agent that passes a demo is not a reliable agent. This site shows, with working code,
+how to build the layer that *proves* reliability: an **offline eval harness** that blocks a release
+like a unit test, a binary and auditable **LLM judge**, a **deterministic guardrail**, and
+**production monitoring without ground truth**. Every figure is recomputed from the repository's code
+on each build.
+:::
+
+## The problem: capability is not reliability
+
+A benchmark measures whether an agent *can* succeed at a task (one attempt, `pass@1`). Production
+needs to know whether it succeeds *every time* (`pass^k`), on longer tasks, with inputs that change.
+The two diverge: Khanal et al. (2026) recall, from τ-bench, an agent at 61% `pass@1` that drops to
+25% when success is required on 8 attempts. The [Reliability science](reliability-science.qmd)
+chapter details this framework.
+
+Three consequences shape the whole site:
+
+1. **Evaluate before shipping**, on a labelled set that contains traps, and let CI refuse the
+   release below a threshold.
+2. **Validate the evaluator itself**: a judge that says "yes" to everything yields a perfect score
+   and measures nothing.
+3. **Monitor after shipping**, without labels, with signals that need no ground truth, and turn
+   every real failure into a new test case.
+
+## The full loop
+
+```{mermaid}
+%%| fig-cap: "The evaluation loop: from the golden set to production, and back."
+flowchart LR
+  subgraph OFF["Offline (before release)"]
+    G[(Golden set<br/>15 cases, 4 traps)] --> H{Harness}
+    J[LLM judge<br/>binary] --> H
+    C[Citation<br/>guardrail] --> H
+    H -->|faithfulness ≥ 0.85| OK[Release]
+    H -->|below threshold<br/>exit 1| KO[Blocked]
+  end
+  subgraph ON["Online (production)"]
+    OK --> T[Live traffic]
+    T --> S[Sampled<br/>traces]
+    S --> M[Reference-free judges<br/>+ retrieval signals<br/>+ input drift]
+    M --> A{Alert?}
+    A -->|disagreement / failure| Q[Annotation queue]
+  end
+  Q -->|new labelled case| G
+```
+
+## The harness at a glance
+
+The result below is recomputed on every site build by replaying the judge's verdict cache (no API
+call, no cost):
+
+```{python}
+#| echo: false
+#| output: asis
+from agent_evals.i18n import set_lang
+from agent_evals.golden import load_golden
+from agent_evals.evaluators import CachedJudge
+from agent_evals.harness import evaluate
+from agent_evals.plots import report_tiles
+
+set_lang("en")
+report = evaluate(load_golden(), judge=CachedJudge(mode="replay"))
+print(report_tiles(report))
+```
+
+The exact definitions of these metrics, and why they are kept apart, are in the
+[Harness](harness-lab.qmd) chapter.
+
+## Site map
+
+| Part | Chapter | What you get out of it |
+|---|---|---|
+| Concepts | [Reliability science](reliability-science.qmd) | `pass@k` vs `pass^k`, decay with horizon, RDC, VAF, GDS, MOP metrics |
+| Concepts | [Eval practices](eval-practices.qmd) | Binary evals, grade the outcome not the path, grader types, checklist |
+| Offline | [The golden set](golden-set.qmd) | Building 15 cases including 4 traps, and why each trap exists |
+| Offline | [The harness](harness-lab.qmd) | LLM judge, guardrail, aggregation, gate and exit codes |
+| Offline | [Judge reliability](judge-reliability.qmd) | Reproducibility without `temperature`, agreement with humans, stability |
+| Production | [Drift monitoring](production-monitoring.qmd) | Signals without ground truth, alerts, trace-to-eval loop |
+| Reference | [Evaluation taxonomy](evaluation-taxonomy.qmd) | The map of dimensions and granularities (Yehudai et al.) |
+| Reference | [Glossary](glossary.qmd) · [Sources](references.qmd) | FR/EN terminology, bibliography |
+
+## Getting started
+
+```bash
+git clone https://github.com/gwils28/agent-reliability-evals
+cd agent-reliability-evals
+make install          # uv sync
+make eval             # harness on the golden set: exit 0
+make eval-degraded    # 4 degraded answers: exit 1
+make test             # unit tests + the gate as a pytest test
+make docs             # this site, in French and English
+```
+
+To run the judge live (Anthropic credentials needed, real cost):
+`uv run agent-evals run --mode live`.
+
+::: {.callout-note}
+## How to read this site
+Each chapter opens with a "TL;DR" box and ends with "Key takeaways" and its sources. Figure code is
+folded: click "Code" to see it. The link at the top right opens the same page in French.
+:::
