@@ -1,0 +1,208 @@
+---
+title: "Science de la fiabilité"
+subtitle: "Pourquoi `pass@1` ne suffit pas, et comment mesurer la constance d'un agent"
+---
+
+```{python}
+#| include: false
+from agent_evals.i18n import set_lang
+from agent_evals import plots
+from agent_evals.reliability import (
+    example_trajectory, meltdown_onset, pass_at_k, pass_hat_k,
+)
+set_lang("fr")
+```
+
+::: {.tldr}
+**En bref.** Un benchmark mesure la **capacité** (un agent *peut-il* réussir ?). La production exige
+la **fiabilité** (réussit-il *à chaque fois*, y compris sur des tâches longues ?). La métrique qui
+traduit cette exigence est `pass^k`, la probabilité que *k* essais réussissent tous. Khanal, Tao et
+Zhou (2026) montrent que l'écart entre les deux se creuse avec la durée des tâches et proposent
+quatre métriques pour le mesurer : RDC, VAF, GDS et MOP.
+:::
+
+## Le vocabulaire de base
+
+Le billet d'ingénierie d'Anthropic *Demystifying evals for AI agents* (janvier 2026) fixe un
+vocabulaire que nous reprenons dans tout le site (voir aussi le [glossaire](glossary.qmd)) :
+
+| Terme | Définition |
+|---|---|
+| **Tâche** (*task*) | Un test unique, avec des entrées et des critères de succès définis. |
+| **Essai** (*trial*) | Une tentative sur une tâche. On en lance plusieurs, car les sorties varient. |
+| **Évaluateur** (*grader*) | Une logique qui note un aspect de la performance. Une tâche peut en avoir plusieurs. |
+| **Transcription** (*transcript*, *trace*) | L'enregistrement complet d'un essai : sorties, appels d'outils, raisonnement. |
+| **Résultat** (*outcome*) | L'état final de l'environnement. Exemple du billet : la réservation existe-t-elle dans la base, et non ce que l'agent a *dit*. |
+| **Harness d'évaluation** | L'infrastructure qui exécute les évals de bout en bout. |
+
+La distinction entre *résultat* et *transcription* est celle que la checklist de LangChain résume par
+« noter ce que l'agent a produit, pas le chemin qu'il a pris » (voir
+[Pratiques d'évaluation](eval-practices.qmd)).
+
+## `pass@k` contre `pass^k`
+
+Soit *p* la probabilité qu'un essai réussisse. Deux questions très différentes peuvent être posées
+sur *k* essais :
+
+- **`pass@k`** : *au moins un* des *k* essais réussit-il ? C'est la métrique des benchmarks de code,
+  où l'on peut essayer plusieurs fois et garder la bonne réponse.
+- **`pass^k`** : les *k* essais réussissent-ils *tous* ? C'est la métrique d'un agent en production,
+  où chaque utilisateur vit un essai et où un échec sur dix est un incident.
+
+Si les essais sont indépendants :
+
+$$
+\text{pass@}k = 1 - (1-p)^k
+\qquad\qquad
+\text{pass}^k = p^k
+$$
+
+```{python}
+#| label: fig-passk
+#| fig-cap: "Pour un même taux de succès par essai, `pass@k` tend vers 1 alors que `pass^k` décroît géométriquement. Un agent à 75 % ne réussit 10 essais d'affilée que dans 6 % des cas."
+plots.plot_pass_k_curves();
+```
+
+L'exemple chiffré du billet d'Anthropic : avec 75 % de succès par essai, `pass^3` vaut
+0,75³ ≈ 42 %. À *k* = 1 les deux métriques coïncident ; à *k* = 10, `pass@k` approche 100 % pendant
+que `pass^k` tend vers 0. Le billet conseille `pass@k` quand un seul succès compte et `pass^k` quand
+la constance est essentielle.
+
+### Estimer à partir d'essais réels
+
+En pratique on lance *n* essais par tâche, dont *c* réussissent, avec *n* ≥ *k*. Les estimateurs non
+biaisés (Chen et al., 2021 pour `pass@k`) comptent les sous-ensembles de taille *k* :
+
+$$
+\widehat{\text{pass@}k} = 1 - \frac{\binom{n-c}{k}}{\binom{n}{k}}
+\qquad\qquad
+\widehat{\text{pass}^k} = \frac{\binom{c}{k}}{\binom{n}{k}}
+$$
+
+```{python}
+#| code-fold: show
+# 10 essais sur une tâche, 7 réussis
+print(f"pass@3 = {pass_at_k(10, 7, 3):.3f}")   # au moins 1 succès sur 3
+print(f"pass^3 = {pass_hat_k(10, 7, 3):.3f}")  # 3 succès sur 3
+```
+
+Ces fonctions sont dans `src/agent_evals/reliability.py` et testées dans
+`tests/test_reliability.py`.
+
+::: {.callout-warning}
+## L'hypothèse d'indépendance est fausse en pratique
+`pass^k = p^k` suppose des essais indépendants. Khanal et al. testent cette hypothèse et observent
+des violations : les échecs d'un agent sont corrélés (une tâche difficile l'est pour tous les
+essais). C'est pourquoi on *mesure* `pass^k` sur des essais répétés plutôt que de le déduire de
+`pass@1`.
+:::
+
+## Le cadre de Khanal, Tao et Zhou (2026)
+
+*Beyond pass@1: A Reliability Science Framework for Long-Horizon LLM Agents* (arXiv:2603.29231,
+mars 2026) part d'un constat : les benchmarks mesurent la capacité sur un essai, alors que la
+production a besoin de fiabilité sur des essais répétés et des tâches de durées variables. Les deux
+divergent quand la durée augmente, et `pass@1` sur des tâches courtes ne peut pas le voir.
+
+### Le protocole
+
+- **396 tâches** réparties en 4 tranches de durée (estimée en temps humain) et 3 domaines, soit
+  33 tâches par cellule.
+- **Tranches** : court (≤ 5 min), moyen (5 à 30 min), long (30 à 120 min), très long (≥ 120 min).
+- **Domaines** : édition de code Python (SE), recherche web agentique (WR), traitement de documents
+  multi-fichiers (DP).
+- **10 modèles open-weight**, deux scaffolds (ReAct, et ReAct avec une mémoire `add_to_memory`),
+  *k* = 3 essais par tâche à température 0,7, soit 23 392 épisodes menés à terme.
+- Chaque tâche est découpée en 3 à 6 sous-tâches pondérées par leur criticité, et notée par un
+  évaluateur programmatique.
+
+### Les quatre métriques
+
+| Métrique | Définition (notation du papier) | Ce qu'elle révèle |
+|---|---|---|
+| **RDC**, *Reliability Decay Curve* | `pass^k` moyen par tranche de durée *d* | Une courbe plate est qualifiée de « production-safe » |
+| **VAF**, *Variance Amplification Factor* | σ²[pass@1 \| long] / σ²[pass@1 \| court] | L'éclatement des résultats quand les tâches s'allongent |
+| **GDS**, *Graceful Degradation Score* | Σ wᵢ · 𝟙[sous-tâche sᵢ réussie], Σ wᵢ = 1 | Le crédit partiel : ce qui est fait même quand tout n'est pas fait |
+| **MOP**, *Meltdown Onset Point* | premier *t* tel que H(t) > θ et H(t) − H(t−w) > δ | Le moment où l'agent « décroche » et enchaîne les outils au hasard |
+
+Pour MOP, H(t) est l'entropie de Shannon de l'usage des outils sur une fenêtre glissante de
+*w* = 5 actions ; le papier calibre H* = 1,711 bits et δ* = 0.
+
+### Ce que les résultats montrent
+
+```{python}
+#| label: fig-decay
+#| fig-cap: "Valeurs rapportées par Khanal et al. (2026), scaffold ReAct, moyenne sur 10 modèles (tables 8 et 9). La courbe en pointillés est calculée ici sous l'hypothèse d'essais indépendants : elle n'est pas rapportée par le papier et sert seulement à visualiser l'ordre de grandeur de `pass^3`."
+plots.plot_reported_decay();
+```
+
+- Le `pass@1` moyen passe de **76,3 %** (court) à **50,5 %** (long), puis 52,1 % (très long).
+- Le GDS moyen baisse moins vite (0,81 à 0,59) : les agents accomplissent une partie du travail même
+  quand ils échouent sur la tâche entière, ce que le score binaire ne voit pas.
+- Selon les domaines, la chute du GDS va de 0,90 à 0,44 en édition de code, mais seulement de 0,74
+  à 0,71 en traitement de documents.
+- La décroissance est parfois **sur-linéaire** : pour un modèle, le papier prédit environ 33 % à
+  l'horizon long et observe 22,2 %.
+- Le **VAF** dépasse 2,3 pour les modèles les plus forts : le papier l'interprète comme une
+  signature de capacité (certaines tâches longues réussies, d'autres non), pas comme de
+  l'instabilité.
+- Les **décrochages** (MOP) touchent jusqu'à 19 % des épisodes très longs pour un modèle, avec une
+  médiane à l'étape 17 ; sept modèles sur dix n'en présentent aucun.
+- Le scaffold avec mémoire épisodique naïve **dégrade** le GDS sur les tâches longues pour 6 modèles
+  sur 10 et est neutre pour les 4 autres.
+
+### Le détecteur de décrochage, sur un exemple
+
+La trajectoire ci-dessous est synthétique : 16 étapes de travail concentré sur trois outils, puis
+une boucle erratique sur six outils. Le détecteur, avec les paramètres calibrés du papier, signale le
+décrochage à la première étape où l'entropie dépasse le seuil en hausse.
+
+```{python}
+#| label: fig-mop
+#| fig-cap: "Détecteur MOP (w = 5, H* = 1,711 bits, δ = 0) appliqué à une trajectoire synthétique. Avec cinq actions par fenêtre, trois outils ne peuvent pas dépasser 1,52 bits : franchir le seuil demande au moins quatre outils différents."
+actions = example_trajectory()
+plots.plot_meltdown(actions);
+```
+
+```{python}
+#| code-fold: show
+print("MOP =", meltdown_onset(actions))
+```
+
+### Limites signalées par les auteurs, et points à vérifier
+
+- La durée est un **proxy** de la difficulté : certaines tâches « longues » de traitement de
+  documents ne demandent que 4 à 8 appels d'outils.
+- Seuls des **modèles open-weight** sont testés, et les tâches web dépendent de contenus vivants.
+- À la lecture, nous avons relevé des **incohérences internes** : le VAF est défini sur
+  long/court (définition 4) puis calculé sur (long + très long)/(court + moyen) dans les
+  sections 5.3 et 6.2 ; la limite de pas vaut 50 (section 4.4) ou 70 (section 5.1). Nous citons les
+  chiffres tels que publiés, sans les recalculer.
+
+## Ce que cela change pour notre harness
+
+1. **Répéter les essais.** Une éval offline qui ne lance chaque cas qu'une fois mesure `pass@1`.
+   Le protocole de [stabilité du juge](judge-reliability.qmd) applique le même principe à
+   l'évaluateur : 3 runs, et un cas n'est stable que s'il obtient 3 verdicts identiques.
+2. **Noter le crédit partiel à part.** Le gate reste binaire (fondé ou non), mais le rapport garde
+   le détail par affirmation non supportée, l'équivalent d'un GDS pour la fidélité.
+3. **Évaluer dans la tranche de déploiement.** Un agent RAG à une question n'a pas le profil d'un
+   agent de code qui tourne deux heures : le golden set doit ressembler au trafic réel, ce qui
+   motive la boucle trace vers éval de la [surveillance de production](production-monitoring.qmd).
+
+## À retenir
+
+- `pass@k` mesure la capacité, `pass^k` mesure la fiabilité ; en production, c'est `pass^k` qui
+  compte.
+- Le succès sur un essai surestime la fiabilité, et d'autant plus que les tâches sont longues.
+- Le crédit partiel (GDS) et la détection de décrochage (MOP) donnent une lecture plus fine que le
+  succès binaire.
+- On mesure `pass^k` sur des essais répétés : les échecs ne sont pas indépendants.
+
+## Sources
+
+- Khanal, A., Tao, Y., Zhou, J. (2026). *Beyond pass@1: A Reliability Science Framework for
+  Long-Horizon LLM Agents*. arXiv:2603.29231. <https://arxiv.org/abs/2603.29231>
+- Grace, M., Hadfield, J., Olivares, R., De Jonghe, J. (2026). *Demystifying evals for AI agents*.
+  Anthropic Engineering. <https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents>
+- Chen, M. et al. (2021). *Evaluating Large Language Models Trained on Code*. arXiv:2107.03374.

@@ -135,3 +135,35 @@ def meltdown_onset(
         if h[t] > theta and h[t] - h[t - w] > delta:
             return t
     return None
+
+
+# --- reported results and examples used by the documentation ---------------------
+
+BUCKETS = ("short", "medium", "long", "very_long")
+
+#: Khanal et al. (2026), ReAct scaffold, mean over 10 models.
+#: Table 8 (mean pass@1, %) and Table 9 (mean GDS), by duration bucket.
+KHANAL_2026_REPORTED = {
+    "pass1": (0.763, 0.598, 0.505, 0.521),
+    "gds": (0.81, 0.66, 0.61, 0.59),
+}
+
+
+def example_trajectory() -> list[str]:
+    """A synthetic 30-step tool trace: focused work, then an erratic loop."""
+    focused = ["search", "read", "read", "edit"] * 4  # 3 tools: entropy stays <= 1.52 bits
+    erratic = [
+        "search",
+        "edit",
+        "browse",
+        "run_tests",
+        "read",
+        "write",
+        "browse",
+        "edit",
+        "search",
+        "write",
+        "run_tests",
+        "browse",
+    ]
+    return focused + erratic

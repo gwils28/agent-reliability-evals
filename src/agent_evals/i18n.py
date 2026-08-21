@@ -65,6 +65,49 @@ LABELS: dict[str, dict[str, str]] = {
         "en": "trap_detection_rate",
     },
     "harness.metric.case_pass_rate": {"fr": "case_pass_rate", "en": "case_pass_rate"},
+    # --- reliability ---------------------------------------------------------
+    "rel.passk.title": {
+        "fr": "pass@k monte vers 1, pass^k s'effondre",
+        "en": "pass@k climbs to 1, pass^k collapses",
+    },
+    "rel.passk.at": {
+        "fr": "pass@k : au moins 1 succès sur k",
+        "en": "pass@k: at least 1 success in k",
+    },
+    "rel.passk.hat": {"fr": "pass^k : k succès sur k", "en": "pass^k: k successes out of k"},
+    "rel.passk.x": {"fr": "nombre d'essais k", "en": "number of trials k"},
+    "rel.passk.y": {"fr": "probabilité", "en": "probability"},
+    "rel.passk.p": {"fr": "p = {p}", "en": "p = {p}"},
+    "rel.decay.title": {
+        "fr": "Plus la tâche est longue, moins l'agent est fiable",
+        "en": "The longer the task, the less reliable the agent",
+    },
+    "rel.decay.subtitle": {
+        "fr": "Moyenne sur 10 modèles, scaffold ReAct (Khanal et al., 2026, tables 8 et 9)",
+        "en": "Mean over 10 models, ReAct scaffold (Khanal et al., 2026, tables 8 and 9)",
+    },
+    "rel.decay.pass1": {"fr": "pass@1 (rapporté)", "en": "pass@1 (reported)"},
+    "rel.decay.gds": {
+        "fr": "GDS, crédit partiel (rapporté)",
+        "en": "GDS, partial credit (reported)",
+    },
+    "rel.decay.iid": {
+        "fr": "(pass@1)³ si essais indépendants (calculé ici)",
+        "en": "(pass@1)³ if trials were independent (computed here)",
+    },
+    "rel.bucket.short": {"fr": "court\n≤ 5 min", "en": "short\n≤ 5 min"},
+    "rel.bucket.medium": {"fr": "moyen\n5-30 min", "en": "medium\n5-30 min"},
+    "rel.bucket.long": {"fr": "long\n30-120 min", "en": "long\n30-120 min"},
+    "rel.bucket.very_long": {"fr": "très long\n≥ 120 min", "en": "very long\n≥ 120 min"},
+    "rel.mop.title": {
+        "fr": "Détecter le décrochage : l'entropie des outils s'emballe",
+        "en": "Detecting meltdown: tool-usage entropy takes off",
+    },
+    "rel.mop.entropy": {"fr": "entropie (bits)", "en": "entropy (bits)"},
+    "rel.mop.threshold": {"fr": "seuil H* = {value} bits", "en": "threshold H* = {value} bits"},
+    "rel.mop.onset": {"fr": "MOP = étape {step}", "en": "MOP = step {step}"},
+    "rel.mop.step": {"fr": "étape de la trajectoire", "en": "trajectory step"},
+    "rel.mop.tool": {"fr": "outil appelé", "en": "tool called"},
 }
 
 
