@@ -1,0 +1,202 @@
+---
+title: "Reliability science"
+subtitle: "Why `pass@1` is not enough, and how to measure an agent's consistency"
+---
+
+```{python}
+#| include: false
+from agent_evals.i18n import set_lang
+from agent_evals import plots
+from agent_evals.reliability import example_trajectory, meltdown_onset, pass_at_k, pass_hat_k
+set_lang("en")
+```
+
+::: {.tldr}
+**TL;DR.** A benchmark measures **capability** (*can* the agent succeed?). Production requires
+**reliability** (does it succeed *every time*, long tasks included?). The metric that captures this
+requirement is `pass^k`, the probability that *k* trials all succeed. Khanal, Tao and Zhou (2026)
+show that the gap between the two widens with task duration and propose four metrics to measure
+it: RDC, VAF, GDS and MOP.
+:::
+
+## Core vocabulary
+
+Anthropic's engineering post *Demystifying evals for AI agents* (January 2026) sets a vocabulary we
+use throughout this site (see also the [glossary](glossary.qmd)):
+
+| Term | Definition |
+|---|---|
+| **Task** | A single test with defined inputs and success criteria. |
+| **Trial** | One attempt at a task. Several are run because outputs vary. |
+| **Grader** | Logic that scores one aspect of performance. A task can have several. |
+| **Transcript** (trace) | The complete record of a trial: outputs, tool calls, reasoning. |
+| **Outcome** | The final state of the environment. The post's example: whether the reservation exists in the database, not what the agent *said*. |
+| **Evaluation harness** | The infrastructure that runs evals end to end. |
+
+The distinction between *outcome* and *transcript* is what LangChain's checklist summarises as
+"grade what the agent produced, not the path it took" (see [Eval practices](eval-practices.qmd)).
+
+## `pass@k` vs `pass^k`
+
+Let *p* be the probability that one trial succeeds. Two very different questions can be asked about
+*k* trials:
+
+- **`pass@k`**: does *at least one* of the *k* trials succeed? This is the metric of code
+  benchmarks, where you can try several times and keep the right answer.
+- **`pass^k`**: do *all* *k* trials succeed? This is the metric of an agent in production, where
+  each user lives one trial and one failure in ten is an incident.
+
+If trials are independent:
+
+$$
+\text{pass@}k = 1 - (1-p)^k
+\qquad\qquad
+\text{pass}^k = p^k
+$$
+
+```{python}
+#| label: fig-passk
+#| fig-cap: "For the same per-trial success rate, `pass@k` tends to 1 while `pass^k` decays geometrically. An agent at 75% succeeds 10 times in a row only 6% of the time."
+plots.plot_pass_k_curves();
+```
+
+The worked example from Anthropic's post: with 75% per-trial success, `pass^3` is
+0.75³ ≈ 42%. At *k* = 1 both metrics are equal; at *k* = 10, `pass@k` approaches 100% while
+`pass^k` tends to 0. The post recommends `pass@k` when one success matters and `pass^k` when
+consistency is essential.
+
+### Estimating from real trials
+
+In practice you run *n* trials per task, *c* of which succeed, with *n* ≥ *k*. The unbiased
+estimators (Chen et al., 2021 for `pass@k`) count subsets of size *k*:
+
+$$
+\widehat{\text{pass@}k} = 1 - \frac{\binom{n-c}{k}}{\binom{n}{k}}
+\qquad\qquad
+\widehat{\text{pass}^k} = \frac{\binom{c}{k}}{\binom{n}{k}}
+$$
+
+```{python}
+#| code-fold: show
+# 10 trials on one task, 7 succeeded
+print(f"pass@3 = {pass_at_k(10, 7, 3):.3f}")   # at least 1 success out of 3
+print(f"pass^3 = {pass_hat_k(10, 7, 3):.3f}")  # 3 successes out of 3
+```
+
+These functions live in `src/agent_evals/reliability.py` and are tested in
+`tests/test_reliability.py`.
+
+::: {.callout-warning}
+## The independence assumption is false in practice
+`pass^k = p^k` assumes independent trials. Khanal et al. test this assumption and observe
+violations: an agent's failures are correlated (a hard task is hard for every trial). This is why
+`pass^k` is *measured* on repeated trials rather than derived from `pass@1`.
+:::
+
+## The framework of Khanal, Tao and Zhou (2026)
+
+*Beyond pass@1: A Reliability Science Framework for Long-Horizon LLM Agents* (arXiv:2603.29231,
+March 2026) starts from one observation: benchmarks measure capability on one attempt, while
+production needs reliability over repeated attempts and tasks of varying duration. The two diverge
+as duration grows, and `pass@1` on short tasks cannot see it.
+
+### Protocol
+
+- **396 tasks** split into 4 duration buckets (estimated in human time) and 3 domains, i.e.
+  33 tasks per cell.
+- **Buckets**: short (≤ 5 min), medium (5 to 30 min), long (30 to 120 min), very long (≥ 120 min).
+- **Domains**: Python code editing (SE), agentic web research (WR), multi-file document
+  processing (DP).
+- **10 open-weight models**, two scaffolds (ReAct, and ReAct with an `add_to_memory` memory),
+  *k* = 3 trials per task at temperature 0.7, i.e. 23,392 completed episodes.
+- Each task is split into 3 to 6 subtasks weighted by criticality and scored by a programmatic
+  evaluator.
+
+### The four metrics
+
+| Metric | Definition (paper notation) | What it reveals |
+|---|---|---|
+| **RDC**, Reliability Decay Curve | mean `pass^k` per duration bucket *d* | A flat curve is described as "production-safe" |
+| **VAF**, Variance Amplification Factor | σ²[pass@1 \| long] / σ²[pass@1 \| short] | How outcomes spread out as tasks get longer |
+| **GDS**, Graceful Degradation Score | Σ wᵢ · 𝟙[subtask sᵢ correct], Σ wᵢ = 1 | Partial credit: what gets done even when not everything does |
+| **MOP**, Meltdown Onset Point | first *t* with H(t) > θ and H(t) − H(t−w) > δ | The moment the agent "melts down" and cycles through tools at random |
+
+For MOP, H(t) is the Shannon entropy of tool usage over a sliding window of *w* = 5 actions; the
+paper calibrates H* = 1.711 bits and δ* = 0.
+
+### What the results show
+
+```{python}
+#| label: fig-decay
+#| fig-cap: "Values reported by Khanal et al. (2026), ReAct scaffold, mean over 10 models (tables 8 and 9). The dashed curve is computed here under the independent-trials assumption: the paper does not report it, it only visualises the order of magnitude of `pass^3`."
+plots.plot_reported_decay();
+```
+
+- Mean `pass@1` goes from **76.3%** (short) to **50.5%** (long), then 52.1% (very long).
+- Mean GDS drops more slowly (0.81 to 0.59): agents complete part of the work even when they fail
+  the whole task, which a binary score cannot see.
+- By domain, GDS falls from 0.90 to 0.44 in code editing, but only from 0.74 to 0.71 in document
+  processing.
+- Decay is sometimes **super-linear**: for one model, the paper predicts about 33% at the long
+  horizon and observes 22.2%.
+- **VAF** exceeds 2.3 for the strongest models: the paper reads it as a capability signature (some
+  long tasks solved, others not), not as instability.
+- **Meltdowns** (MOP) affect up to 19% of very long episodes for one model, with a median onset at
+  step 17; seven models out of ten show none.
+- The scaffold with naive episodic memory **hurts** GDS on long tasks for 6 models out of 10 and is
+  neutral for the other 4.
+
+### The meltdown detector, on an example
+
+The trajectory below is synthetic: 16 steps of focused work on three tools, then an erratic loop
+over six tools. The detector, with the paper's calibrated parameters, flags the meltdown at the
+first step where entropy exceeds the threshold while rising.
+
+```{python}
+#| label: fig-mop
+#| fig-cap: "MOP detector (w = 5, H* = 1.711 bits, δ = 0) on a synthetic trajectory. With five actions per window, three tools cannot exceed 1.52 bits: crossing the threshold takes at least four different tools."
+actions = example_trajectory()
+plots.plot_meltdown(actions);
+```
+
+```{python}
+#| code-fold: show
+print("MOP =", meltdown_onset(actions))
+```
+
+### Limitations stated by the authors, and points to check
+
+- Duration is a **proxy** for difficulty: some "long" document-processing tasks need only 4 to 8
+  tool calls.
+- Only **open-weight models** are tested, and web tasks depend on live content.
+- While reading, we noted **internal inconsistencies**: VAF is defined on long/short
+  (definition 4) and then computed on (long + very long)/(short + medium) in sections 5.3 and 6.2;
+  the step limit is 50 (section 4.4) or 70 (section 5.1). We quote figures as published, without
+  recomputing them.
+
+## What this changes for our harness
+
+1. **Repeat trials.** An offline eval that runs each case once measures `pass@1`. The
+   [judge stability](judge-reliability.qmd) protocol applies the same principle to the evaluator:
+   3 runs, and a case is stable only if it gets 3 identical verdicts.
+2. **Keep partial credit separate.** The gate stays binary (grounded or not), but the report keeps
+   the detail of each unsupported claim, the faithfulness equivalent of a GDS.
+3. **Evaluate in the deployment bucket.** A one-question RAG agent does not have the profile of a
+   coding agent running for two hours: the golden set must look like real traffic, which motivates
+   the trace-to-eval loop of [production monitoring](production-monitoring.qmd).
+
+## Key takeaways
+
+- `pass@k` measures capability, `pass^k` measures reliability; in production, `pass^k` is what
+  counts.
+- Single-trial success overestimates reliability, all the more as tasks get longer.
+- Partial credit (GDS) and meltdown detection (MOP) give a finer reading than binary success.
+- Measure `pass^k` on repeated trials: failures are not independent.
+
+## Sources
+
+- Khanal, A., Tao, Y., Zhou, J. (2026). *Beyond pass@1: A Reliability Science Framework for
+  Long-Horizon LLM Agents*. arXiv:2603.29231. <https://arxiv.org/abs/2603.29231>
+- Grace, M., Hadfield, J., Olivares, R., De Jonghe, J. (2026). *Demystifying evals for AI agents*.
+  Anthropic Engineering. <https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents>
+- Chen, M. et al. (2021). *Evaluating Large Language Models Trained on Code*. arXiv:2107.03374.
