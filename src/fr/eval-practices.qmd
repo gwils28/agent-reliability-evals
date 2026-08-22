@@ -1,0 +1,161 @@
+---
+title: "Pratiques d'évaluation"
+subtitle: "La discipline avant l'outillage : ce que disent LangChain et Anthropic, et comment ce dépôt l'applique"
+---
+
+::: {.tldr}
+**En bref.** Une bonne éval d'agent tient en quelques réflexes : lire de vraies traces avant de
+coder, écrire des critères de succès sans ambiguïté, préférer le **binaire** (réussi/échoué) aux
+échelles 1-5, **noter le résultat et non le chemin**, tester des cas positifs *et* négatifs,
+calibrer le juge LLM contre l'humain, et brancher les évals de régression sur la CI. Ce chapitre
+résume la *Agent Evaluation Readiness Checklist* de LangChain et le guide d'Anthropic, puis montre,
+item par item, où ce dépôt les applique.
+:::
+
+## Trois familles d'évaluateurs
+
+Le billet d'Anthropic *Demystifying evals for AI agents* distingue trois types d'évaluateurs
+(*graders*), avec leurs forces et leurs limites :
+
+```{mermaid}
+%%| fig-cap: "Les trois familles d'évaluateurs et leur place dans ce dépôt."
+flowchart TB
+  subgraph CODE["Code (déterministe)"]
+    c1["correspondance de chaînes, regex<br/>tests binaires, analyse statique<br/>vérification du résultat, des appels d'outils"]
+    c2["+ rapide, peu coûteux, objectif<br/>- fragile face aux variantes valides"]
+  end
+  subgraph MODEL["Modèle (LLM-as-judge)"]
+    m1["rubrique, assertions en langage naturel<br/>comparaison par paires, consensus multi-juges"]
+    m2["+ flexible, nuancé<br/>- non déterministe, à calibrer"]
+  end
+  subgraph HUMAN["Humain"]
+    h1["revue d'expert, annotation<br/>contrôles ponctuels, A/B tests"]
+    h2["+ référence de qualité<br/>- lent et cher"]
+  end
+  CODE -->|ici| G["guardrail_has_citation()"]
+  MODEL -->|ici| J["judge_groundedness()"]
+  HUMAN -->|ici| L["label_grounded du golden set<br/>+ file d'annotation en production"]
+```
+
+Le billet recommande de **préférer le déterministe** quand c'est possible, de réserver le juge LLM
+à ce que le code ne sait pas évaluer, et d'utiliser l'humain pour **calibrer** le juge. Les scores
+peuvent être combinés de trois façons : pondérés (seuil sur une somme), binaires (tous les
+évaluateurs doivent passer) ou hybrides. Notre harness est hybride : le gate de release ne regarde
+que le juge, mais un cas n'est « réussi » que si le juge *et* le garde-fou passent.
+
+## Binaire plutôt qu'échelle
+
+La checklist de LangChain le dit sans détour : préférer les évaluations binaires (succès/échec)
+aux échelles numériques. Trois raisons concrètes :
+
+1. **Un seuil sur une échelle est arbitraire.** Que signifie « 3,4/5 de fidélité » ? Un « non » est
+   actionnable : on lit la trace et on corrige.
+2. **Les juges LLM se réfugient au milieu.** Une échelle invite à répondre 3 quand le cas est
+   ambigu ; une question oui/non force une décision et rend les désaccords visibles.
+3. **L'accord avec l'humain se mesure simplement.** Une matrice de confusion 2×2 et un kappa de
+   Cohen, au lieu de corrélations sur des notes (voir [Fiabilité du juge](judge-reliability.qmd)).
+
+Le billet d'Anthropic ajoute une nuance : donner au juge une **porte de sortie** (« Unknown ») évite
+qu'il invente un verdict. Notre rubrique fait un choix plus strict, documenté dans
+`judge_prompt.py` : en cas de doute, la réponse est « non », car dans un gate de fidélité un faux
+« oui » coûte plus cher qu'un faux « non ».
+
+## Noter le résultat, pas le chemin
+
+Un agent peut trouver une meilleure route que celle prévue par l'auteur de l'éval. Le noter sur sa
+trajectoire (« a-t-il appelé l'outil X avant Y ? ») le pénaliserait. Les deux sources convergent :
+noter ce que l'agent **a produit** (le *résultat*, par exemple l'état de la base de données), et
+donner du **crédit partiel** quand la tâche comporte plusieurs étapes.
+
+Dans un agent RAG, le résultat est la réponse finale : c'est ce que juge `judge_groundedness`. Le
+chemin (quels passages ont été récupérés) n'est évalué qu'indirectement, via la qualité du contexte
+en [production](production-monitoring.qmd).
+
+## Capacité contre régression
+
+| | Évals de capacité | Évals de régression |
+|---|---|---|
+| Question | « Que sait faire l'agent ? » | « A-t-il cassé ce qui marchait ? » |
+| Taux de réussite attendu | Bas au départ, progresse | Proche de 100 % |
+| Usage | Guider le développement | Bloquer une release en CI |
+| Cycle de vie | Une éval saturée « gradue » vers la régression | Grossit avec chaque bug corrigé |
+
+Notre golden set est une suite de **régression** : les 11 cas positifs doivent rester fidèles, et
+le seuil de 0,85 bloque la release. Les 4 pièges sont un contrôle de l'évaluateur, pas de l'agent.
+
+## La checklist de LangChain, et ce que ce dépôt en fait
+
+La *Agent Evaluation Readiness Checklist* (Victor Moreira, LangChain, mars 2026) compte 37 items en
+6 sections. Le tableau ci-dessous en reprend l'essentiel (formulations résumées) et indique où chaque
+item est appliqué ici.
+
+| Section | Item (résumé) | Dans ce dépôt |
+|---|---|---|
+| Avant de construire | Lire 20 à 50 vraies traces avant de coder l'infrastructure | Hors périmètre (pas de trafic réel) ; la boucle trace vers éval le prévoit en production |
+| Avant de construire | Critères de succès sans ambiguïté par tâche | Rubrique binaire, règles numérotées dans `judge_prompt.py` |
+| Avant de construire | Séparer évals de capacité et de régression | Golden set = régression ; voir ci-dessus |
+| Avant de construire | Écarter les problèmes d'infrastructure avant d'accuser l'agent | Code de sortie 3 distinct (juge indisponible) des codes 1 et 2 |
+| Niveau d'évaluation | Trois niveaux : run, trace, thread ; commencer par la trace | Une question, une réponse : niveau trace |
+| Construction du jeu | Tâches sans ambiguïté avec solution de référence | Chaque cas a son contexte et son label humain |
+| Construction du jeu | Cas positifs **et** négatifs | 11 positifs, 4 pièges : [Le golden set](golden-set.qmd) |
+| Construction du jeu | Boucle trace vers jeu de données | [Surveillance de production](production-monitoring.qmd) |
+| Évaluateurs | Code pour l'objectif, LLM pour le subjectif, humain pour l'ambigu | Garde-fou citation + juge + labels humains |
+| Évaluateurs | Séparer garde-fous (en ligne) et évaluateurs (asynchrones) | `guardrails.py` contre `judge.py` |
+| Évaluateurs | Binaire plutôt qu'échelle | `Verdict.grounded ∈ {yes, no}` |
+| Évaluateurs | Calibrer le juge contre l'humain | Matrice de confusion et kappa : [Fiabilité du juge](judge-reliability.qmd) |
+| Évaluateurs | Noter le résultat, crédit partiel | Juge sur la réponse ; `unsupported_claims` au niveau affirmation |
+| Exécution | Plusieurs essais par tâche | Protocole de stabilité sur 3 runs |
+| Exécution | Lire les traces des échecs pour vérifier l'équité du juge | Raisonnement stocké avec chaque verdict |
+| Exécution | Séparer échecs de la tâche et échecs de l'évaluateur | Exit 1 (agent) contre exit 2 (évaluateur invalide) |
+| Production | Évals de régression en CI avec gate automatique | `tests/test_eval_gate.py`, workflow `ci.yml` |
+| Production | Versionner prompts et définitions avec le code | `PROMPT_VERSION` dans la clé du cache |
+| Production | Réinjecter les échecs de production dans les jeux | Boucle trace vers éval |
+
+Repères chiffrés donnés par la checklist : commencer avec **20 exemples labellisés ou plus** pour
+calibrer un juge, viser **environ 100** ; 20 à 50 exemples revus à la main valent mieux que des
+centaines d'exemples synthétiques non vérifiés. Notre golden set de 15 cas est donc un point de
+départ pédagogique, pas une base suffisante pour une décision de production.
+
+## La feuille de route d'Anthropic
+
+Le billet d'Anthropic propose une progression de 0 à 8 étapes, que l'on peut résumer ainsi :
+
+```{mermaid}
+%%| fig-cap: "De zéro à une suite d'évals, d'après Demystifying evals for AI agents."
+flowchart LR
+  A["Commencer tôt<br/>20-50 tâches<br/>issues d'échecs réels"] --> B["Tâches sans ambiguïté<br/>+ solution de référence"]
+  B --> C["Jeu équilibré<br/>positifs et négatifs"]
+  C --> D["Essais isolés"]
+  D --> E["Évaluateurs :<br/>déterministe d'abord,<br/>résultat plutôt que chemin"]
+  E --> F["Lire les transcriptions"]
+  F --> G["Surveiller la saturation"]
+  G --> H["Maintenir la suite"]
+```
+
+Deux observations du billet méritent d'être retenues : un taux de réussite de 0 % sur de nombreux
+essais signale le plus souvent une **tâche cassée**, pas un agent incapable ; et des bugs dans
+l'infrastructure d'éval peuvent fausser lourdement un score (le billet cite un score passé de 42 % à
+95 % après correction de bugs du benchmark).
+
+## Note sur l'article AWS
+
+Le plan d'étude cite aussi *Evaluating Deep Agents using LangSmith on AWS* (blog AWS Machine
+Learning). Au moment de la rédaction, la page ne renvoyait que la navigation du site, sans le corps
+de l'article : nous ne le résumons donc pas, plutôt que de reconstituer son contenu de mémoire.
+
+## À retenir
+
+- Déterministe d'abord, LLM pour le reste, humain pour calibrer.
+- Binaire plutôt qu'échelle ; noter le résultat, pas le chemin.
+- Des cas négatifs dans le jeu, sinon on ne sait pas si le juge sait dire non.
+- Distinguer l'échec de l'agent de l'échec de l'évaluateur, jusque dans les codes de sortie.
+
+## Sources
+
+- Moreira, V. (2026). *Agent Evaluation Readiness Checklist*. LangChain.
+  <https://www.langchain.com/blog/agent-evaluation-readiness-checklist>
+- Grace, M., Hadfield, J., Olivares, R., De Jonghe, J. (2026). *Demystifying evals for AI agents*.
+  Anthropic Engineering. <https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents>
+- *Evaluating Deep Agents using LangSmith on AWS*. AWS Machine Learning Blog (non consulté, voir
+  ci-dessus).
+  <https://aws.amazon.com/blogs/machine-learning/evaluating-deep-agents-using-langsmith-on-aws/>
