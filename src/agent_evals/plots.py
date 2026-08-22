@@ -10,14 +10,10 @@ Visual rules (shared by every chapter):
 
 from __future__ import annotations
 
-import matplotlib
+import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
 
-matplotlib.use("Agg")
-
-import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.patches import Patch  # noqa: E402
-
-from agent_evals.i18n import t  # noqa: E402
+from agent_evals.i18n import t
 
 SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2"]
 GOOD, WARNING, CRITICAL = "#0aac23", "#fbb315", "#dc3c3d"
@@ -223,3 +219,111 @@ def report_tiles(report) -> str:
     gate = t("common.pass") if report.exit_code == 0 else t("common.fail")
     items.append((f"exit {report.exit_code}", f"gate: {gate}"))
     return kpi_tiles(items)
+
+
+# --- reliability -----------------------------------------------------------------
+
+
+def plot_pass_k_curves(ps=(0.6, 0.75, 0.9), k_max=10):
+    """Small multiples: pass@k (left) and pass^k (right) for several per-trial rates."""
+    from agent_evals.reliability import pass_at_k_iid, pass_hat_k_iid
+
+    ks = list(range(1, k_max + 1))
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.8), sharey=True)
+    for ax, fn, key in ((axes[0], pass_at_k_iid, "at"), (axes[1], pass_hat_k_iid, "hat")):
+        for color, p in zip(SERIES, ps, strict=False):
+            ys = [fn(p, k) for k in ks]
+            ax.plot(ks, ys, color=color, marker="o", ms=4, label=t("rel.passk.p", p=p))
+            ax.annotate(
+                f"{ys[-1]:.2f}",
+                (ks[-1], ys[-1]),
+                textcoords="offset points",
+                xytext=(6, 0),
+                va="center",
+                fontsize=8,
+                color=INK,
+            )
+        ax.set_title(t(f"rel.passk.{key}"), fontsize=10)
+        ax.set_xlabel(t("rel.passk.x"))
+        ax.set_xticks(ks)
+        ax.set_xlim(0.5, k_max + 1.2)
+    axes[0].set_ylabel(t("rel.passk.y"))
+    axes[0].set_ylim(0, 1.05)
+    axes[1].legend(loc="upper right")
+    fig.suptitle(t("rel.passk.title"), x=0.01, ha="left", fontweight="bold", color=INK)
+    fig.tight_layout()
+    return fig
+
+
+def plot_reported_decay():
+    """Reported pass@1 and GDS by duration bucket, with the iid pass^3 it would imply."""
+    from agent_evals.reliability import BUCKETS, KHANAL_2026_REPORTED, pass_hat_k_iid
+
+    xs = list(range(len(BUCKETS)))
+    pass1, gds = KHANAL_2026_REPORTED["pass1"], KHANAL_2026_REPORTED["gds"]
+    iid3 = [pass_hat_k_iid(p, 3) for p in pass1]
+    fig, ax = plt.subplots(figsize=(8, 4))
+    series = [
+        (gds, SERIES[2], "-", "s", t("rel.decay.gds")),
+        (pass1, SERIES[0], "-", "o", t("rel.decay.pass1")),
+        (iid3, SERIES[1], "--", "^", t("rel.decay.iid")),
+    ]
+    for ys, color, ls, marker, label in series:
+        ax.plot(xs, ys, color=color, ls=ls, marker=marker, ms=7, label=label)
+    for ys, dy in ((pass1, -14), (iid3, -14), (gds, 8)):
+        for x, y in zip(xs, ys, strict=True):
+            ax.annotate(
+                f"{y:.2f}",
+                (x, y),
+                textcoords="offset points",
+                xytext=(0, dy),
+                ha="center",
+                fontsize=8,
+                color=INK,
+            )
+    ax.set_xticks(xs)
+    ax.set_xticklabels([t(f"rel.bucket.{b}") for b in BUCKETS])
+    ax.set_xlim(-0.3, len(BUCKETS) - 0.7)
+    ax.set_ylim(0, 1)
+    ax.legend(loc="upper right", fontsize=9)
+    ax.set_title(t("rel.decay.title"))
+    fig.tight_layout()
+    return fig
+
+
+def plot_meltdown(actions, w=5, theta=1.711):
+    """Tool sequence (top) and its rolling entropy with the detected meltdown onset (bottom)."""
+    from agent_evals.reliability import entropy_trace, meltdown_onset
+
+    h = entropy_trace(actions, w)
+    onset = meltdown_onset(actions, w=w, theta=theta)
+    tools = sorted(set(actions))
+    steps = list(range(len(actions)))
+    fig, (top, bottom) = plt.subplots(
+        2, 1, figsize=(10, 5), sharex=True, gridspec_kw={"height_ratios": [1.1, 1]}
+    )
+    top.scatter(steps, [tools.index(a) for a in actions], color=SERIES[0], s=30, zorder=3)
+    top.set_yticks(range(len(tools)))
+    top.set_yticklabels(tools, fontsize=8)
+    top.set_ylabel(t("rel.mop.tool"))
+    top.set_title(t("rel.mop.title"))
+    bottom.plot(steps, h, color=SERIES[0])
+    bottom.axhline(theta, color=INK_2, ls="--", lw=1)
+    bottom.text(0, theta + 0.05, t("rel.mop.threshold", value=theta), color=INK_2, fontsize=8)
+    if onset is not None:
+        for ax in (top, bottom):
+            ax.axvline(onset, color=CRITICAL, lw=1.5)
+            ax.axvspan(onset, len(actions) - 0.5, color=CRITICAL, alpha=0.06, lw=0)
+        bottom.text(
+            onset + 0.3,
+            0.15,
+            f"⚠ {t('rel.mop.onset', step=onset)}",
+            color=CRITICAL,
+            fontsize=9,
+            fontweight="bold",
+        )
+    bottom.set_ylabel(t("rel.mop.entropy"))
+    bottom.set_xlabel(t("rel.mop.step"))
+    bottom.set_ylim(0, 2.6)
+    fig.tight_layout()
+    return fig

@@ -28,6 +28,9 @@ website:
     collapse-level: 2
     contents:
       - index.qmd
+      - section: "Concepts"
+        contents:
+          - reliability-science.qmd
   page-footer:
     left: "Wilson Goma, 2026. MIT License."
     right: "Quarto"
