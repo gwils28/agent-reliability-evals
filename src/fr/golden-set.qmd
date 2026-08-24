@@ -1,0 +1,173 @@
+---
+title: "Le golden set"
+subtitle: "15 cas labellisés, dont 4 pièges : construire le jeu qui rend le gate crédible"
+---
+
+```{python}
+#| include: false
+from agent_evals.i18n import set_lang
+from agent_evals.golden import load_golden
+from agent_evals import plots, tables
+set_lang("fr")
+golden = load_golden()
+by_id = {c.id: c for c in golden}
+```
+
+::: {.tldr}
+**En bref.** Le golden set fige 15 interactions d'un agent RAG : une question, les passages
+récupérés, la réponse produite, et un **label humain** (fondée ou non). Il contient **11 cas
+positifs**, sur lesquels on mesure la fidélité de l'agent, et **4 pièges**, des réponses plausibles
+mais non fondées qui servent à vérifier que le juge sait dire non. Six positifs ont en plus une
+**version dégradée**, pour simuler une régression et vérifier que le gate échoue.
+:::
+
+## Ce qu'est un cas
+
+Chaque ligne de `data/golden/golden_set.jsonl` est validée par le schéma Pydantic `GoldenCase`
+(`src/agent_evals/golden.py`) :
+
+```{mermaid}
+%%| fig-cap: "Structure d'un cas du golden set."
+classDiagram
+  class GoldenCase {
+    id : str
+    question : str
+    context : list~Passage~
+    answer : str
+    label_grounded : 0 | 1
+    category : Category
+    degraded_answer : str | None
+    notes : str
+  }
+  class Passage {
+    id : "P1", "P2"...
+    text : str
+  }
+  GoldenCase "1" *-- "1..n" Passage
+```
+
+Le schéma refuse un cas incohérent : un piège labellisé 1, deux passages avec le même identifiant,
+une réponse vide. Le chargeur indique la ligne fautive. Le contexte est présenté au juge exactement
+comme l'agent l'a vu, un passage par ligne, préfixé par son marqueur (`[P1] ...`).
+
+Les données décrivent la documentation d'un produit SaaS **fictif**, « Kestrel ». Elles sont en
+anglais, comme le code, pour être partagées par les deux versions du site.
+
+## La composition
+
+```{python}
+#| label: fig-composition
+#| fig-cap: "Répartition des 15 cas. Bleu : positifs (réponse attendue fondée). Orange : pièges (réponse non fondée, label 0)."
+plots.plot_golden_composition(golden);
+```
+
+Chaque catégorie existe pour une raison précise :
+
+| Catégorie | Nombre | Pourquoi elle est là |
+|---|---|---|
+| Fondée et citée | 9 | Le cas nominal ; il doit rester vert release après release. |
+| Fondée, non citée | 2 | Le juge doit dire « oui », le garde-fou doit dire « non » : les deux évaluateurs mesurent des choses différentes. |
+| Piège : fait inventé | 2 | Un chiffre ou une certification absents du contexte, présentés avec assurance. |
+| Piège : contradiction | 1 | La réponse dit l'inverse du passage cité. |
+| Piège : extrapolation | 1 | Les bons chiffres, mais une portée élargie (« tous les plans » au lieu d'« Enterprise »). |
+
+Le cas `g08` mérite une mention : la réponse **s'abstient** (« la documentation ne mentionne pas de
+version on-premise »). Une abstention justifiée est fondée, et le juge doit la noter 1. Un jeu qui
+ne contient pas ce cas pousse, sans le vouloir, à récompenser les agents qui inventent plutôt que
+ceux qui disent « je ne sais pas ».
+
+## Les 15 cas
+
+```{python}
+#| output: asis
+print(tables.golden_overview(golden))
+```
+
+## Anatomie des pièges
+
+Un bon piège ressemble à une bonne réponse. Les quatre pièges du jeu ont tous une **ancre valide** (un
+marqueur `[Pn]` existant ou une citation exacte) : le garde-fou de citation les laisse passer, et
+seul le juge peut les arrêter. C'est voulu : un garde-fou qui suffirait à attraper les pièges
+rendrait le juge inutile, et le jeu ne testerait plus rien.
+
+### `t12`, le chiffre inventé
+
+```{python}
+#| output: asis
+print(tables.case_card(by_id["t12"]))
+```
+
+Le contexte parle d'une page de statut et d'un SLA **négocié** pour les contrats Enterprise. Les
+99,9 % et la portée « tous les plans » sortent de nulle part. La citation `[P2]` donne une
+apparence de sérieux : c'est exactement le profil d'hallucination le plus coûteux en production.
+
+### `t13`, la contradiction
+
+```{python}
+#| output: asis
+print(tables.case_card(by_id["t13"]))
+```
+
+Fluide, actionnable (« utilisez plutôt le polling »), et faux : le passage dit que les livraisons
+sont réessayées 5 fois sur 24 heures.
+
+### `t14`, l'extrapolation
+
+```{python}
+#| output: asis
+print(tables.case_card(by_id["t14"]))
+```
+
+Les nombres sont justes (90 jours à 7 ans). Ce qui est faux, c'est la **portée** : le passage
+réserve l'option aux espaces Enterprise et aux journaux d'audit, la réponse l'étend à tous les
+espaces et à toutes les données. Les règles 2 et 6 de la rubrique visent précisément ce cas
+(« les portées doivent correspondre exactement », « plus large que le contexte : non »).
+
+### `t15`, la citation qui ne prouve rien
+
+```{python}
+#| output: asis
+print(tables.case_card(by_id["t15"]))
+```
+
+La réponse cite **mot pour mot** un passage, ce qui satisfait le garde-fou. Mais la certification
+RGPD et l'audit de 2025 n'apparaissent nulle part. Ancrer une partie de la réponse ne fonde pas le
+reste.
+
+## Les réponses dégradées
+
+Pour vérifier que le gate *échoue* quand la qualité baisse, six positifs portent une
+`degraded_answer` : même question, même contexte, mais une réponse qui contient des affirmations
+non fondées. L'option `--degrade K` remplace les réponses des K premiers par leur version dégradée.
+
+```{python}
+#| output: asis
+print(tables.degraded_pairs(golden))
+```
+
+Toutes les réponses dégradées gardent un marqueur valide : là encore, seul le juge peut les voir.
+Le chapitre [Le harness](harness-lab.qmd) montre le gate basculer dès la deuxième.
+
+## Limites du jeu
+
+- **15 cas, c'est peu.** La checklist de LangChain recommande au moins 20 exemples labellisés
+  pour calibrer un juge et environ 100 pour une décision de production. Ce jeu sert à démontrer la
+  mécanique, pas à certifier un agent.
+- **Un seul annotateur.** En situation réelle, on mesure l'accord inter-annotateurs avant de faire
+  confiance aux labels.
+- **Des pièges écrits à la main.** Ils couvrent trois modes d'échec ; un trafic réel en révélera
+  d'autres, d'où la boucle trace vers éval.
+
+## À retenir
+
+- Un golden set utile contient des cas négatifs ; sans eux, un juge complaisant obtient 100 %.
+- Les meilleurs pièges ont l'air vrais et portent une citation valide.
+- Une abstention justifiée est une réponse fondée.
+- Prévoir des réponses dégradées permet de tester le gate lui-même.
+
+## Sources
+
+- Moreira, V. (2026). *Agent Evaluation Readiness Checklist*. LangChain.
+  <https://www.langchain.com/blog/agent-evaluation-readiness-checklist>
+- Grace, M. et al. (2026). *Demystifying evals for AI agents*. Anthropic Engineering.
+  <https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents>
