@@ -31,6 +31,7 @@ website:
       - section: "Concepts"
         contents:
           - reliability-science.qmd
+          - eval-practices.qmd
   page-footer:
     left: "Wilson Goma, 2026. MIT License."
     right: "Quarto"

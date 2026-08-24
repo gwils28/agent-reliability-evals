@@ -1,0 +1,157 @@
+---
+title: "Eval practices"
+subtitle: "Discipline before tooling: what LangChain and Anthropic recommend, and how this repository applies it"
+---
+
+::: {.tldr}
+**TL;DR.** A good agent eval comes down to a few habits: read real traces before writing code,
+write unambiguous success criteria, prefer **binary** (pass/fail) to 1-5 scales, **grade the outcome,
+not the path**, test positive *and* negative cases, calibrate the LLM judge against humans, and wire
+regression evals into CI. This chapter summarises LangChain's *Agent Evaluation Readiness Checklist*
+and Anthropic's guide, then shows, item by item, where this repository applies them.
+:::
+
+## Three families of graders
+
+Anthropic's post *Demystifying evals for AI agents* distinguishes three types of graders, with their
+strengths and limits:
+
+```{mermaid}
+%%| fig-cap: "The three grader families and where they sit in this repository."
+flowchart TB
+  subgraph CODE["Code (deterministic)"]
+    c1["string match, regex<br/>binary tests, static analysis<br/>outcome and tool-call verification"]
+    c2["+ fast, cheap, objective<br/>- brittle to valid variations"]
+  end
+  subgraph MODEL["Model (LLM-as-judge)"]
+    m1["rubric, natural-language assertions<br/>pairwise comparison, multi-judge consensus"]
+    m2["+ flexible, nuanced<br/>- non-deterministic, needs calibration"]
+  end
+  subgraph HUMAN["Human"]
+    h1["expert review, annotation<br/>spot checks, A/B tests"]
+    h2["+ quality reference<br/>- slow and expensive"]
+  end
+  CODE -->|here| G["guardrail_has_citation()"]
+  MODEL -->|here| J["judge_groundedness()"]
+  HUMAN -->|here| L["golden set label_grounded<br/>+ annotation queue in production"]
+```
+
+The post recommends **preferring deterministic graders** when possible, keeping the LLM judge for
+what code cannot assess, and using humans to **calibrate** the judge. Scores can be combined in
+three ways: weighted (threshold on a sum), binary (every grader must pass) or hybrid. Our harness is
+hybrid: the release gate looks only at the judge, but a case "passes" only if both the judge *and*
+the guardrail pass.
+
+## Binary rather than scales
+
+LangChain's checklist is blunt about it: prefer binary (pass/fail) evaluations to numeric scales.
+Three concrete reasons:
+
+1. **A threshold on a scale is arbitrary.** What does "3.4/5 faithfulness" mean? A "no" is
+   actionable: read the trace and fix it.
+2. **LLM judges retreat to the middle.** A scale invites a 3 when the case is ambiguous; a yes/no
+   question forces a decision and makes disagreements visible.
+3. **Agreement with humans is simple to measure.** A 2×2 confusion matrix and Cohen's kappa, instead
+   of correlations on grades (see [Judge reliability](judge-reliability.qmd)).
+
+Anthropic's post adds a nuance: giving the judge an **escape hatch** ("Unknown") keeps it from
+inventing a verdict. Our rubric makes a stricter choice, documented in `judge_prompt.py`: when in
+doubt the answer is "no", because in a faithfulness gate a false "yes" costs more than a false "no".
+
+## Grade the outcome, not the path
+
+An agent may find a better route than the one the eval author planned. Grading its trajectory ("did
+it call tool X before Y?") would penalise it. Both sources agree: grade what the agent **produced**
+(the *outcome*, for example the state of the database), and give **partial credit** when the task
+has several steps.
+
+In a RAG agent, the outcome is the final answer: that is what `judge_groundedness` grades. The path
+(which passages were retrieved) is assessed only indirectly, through context quality in
+[production](production-monitoring.qmd).
+
+## Capability vs regression
+
+| | Capability evals | Regression evals |
+|---|---|---|
+| Question | "What can the agent do?" | "Did it break what worked?" |
+| Expected pass rate | Low at first, rising | Close to 100% |
+| Use | Steer development | Block a release in CI |
+| Lifecycle | A saturated eval "graduates" to regression | Grows with every fixed bug |
+
+Our golden set is a **regression** suite: the 11 positive cases must stay faithful, and the 0.85
+threshold blocks the release. The 4 traps check the evaluator, not the agent.
+
+## LangChain's checklist, and what this repository does with it
+
+The *Agent Evaluation Readiness Checklist* (Victor Moreira, LangChain, March 2026) has 37 items in
+6 sections. The table below covers the essentials (items paraphrased) and shows where each one is
+applied here.
+
+| Section | Item (paraphrased) | In this repository |
+|---|---|---|
+| Before building | Read 20 to 50 real traces before building infrastructure | Out of scope (no real traffic); the trace-to-eval loop plans for it in production |
+| Before building | Unambiguous success criteria per task | Binary rubric, numbered rules in `judge_prompt.py` |
+| Before building | Separate capability and regression evals | Golden set = regression; see above |
+| Before building | Rule out infrastructure problems before blaming the agent | Exit code 3 (judge unavailable) distinct from codes 1 and 2 |
+| Evaluation level | Three levels: run, trace, thread; start with the trace | One question, one answer: trace level |
+| Dataset | Unambiguous tasks with a reference solution | Each case has its context and a human label |
+| Dataset | Positive **and** negative cases | 11 positives, 4 traps: [The golden set](golden-set.qmd) |
+| Dataset | Trace-to-dataset feedback loop | [Production monitoring](production-monitoring.qmd) |
+| Graders | Code for objective, LLM for subjective, human for ambiguous | Citation guardrail + judge + human labels |
+| Graders | Separate guardrails (inline) from evaluators (async) | `guardrails.py` vs `judge.py` |
+| Graders | Binary rather than scales | `Verdict.grounded ∈ {yes, no}` |
+| Graders | Calibrate the judge against humans | Confusion matrix and kappa: [Judge reliability](judge-reliability.qmd) |
+| Graders | Grade the outcome, partial credit | Judge on the answer; claim-level `unsupported_claims` |
+| Running | Several trials per task | 3-run stability protocol |
+| Running | Read failed traces to check grader fairness | Reasoning stored with each verdict |
+| Running | Separate task failures from grader failures | Exit 1 (agent) vs exit 2 (invalid evaluator) |
+| Production | Regression evals in CI with automated gates | `tests/test_eval_gate.py`, `ci.yml` workflow |
+| Production | Version prompts and definitions with the code | `PROMPT_VERSION` in the cache key |
+| Production | Feed production failures back into datasets | Trace-to-eval loop |
+
+Figures given by the checklist: start with **20 or more labelled examples** to calibrate a judge,
+aim for **about 100**; 20 to 50 hand-reviewed examples beat hundreds of unverified synthetic ones.
+Our 15-case golden set is therefore a teaching starting point, not a sufficient basis for a
+production decision.
+
+## Anthropic's roadmap
+
+Anthropic's post lays out a progression in steps 0 to 8, which can be summarised as:
+
+```{mermaid}
+%%| fig-cap: "From zero to an eval suite, after Demystifying evals for AI agents."
+flowchart LR
+  A["Start early<br/>20-50 tasks<br/>from real failures"] --> B["Unambiguous tasks<br/>+ reference solution"]
+  B --> C["Balanced set<br/>positives and negatives"]
+  C --> D["Isolated trials"]
+  D --> E["Graders:<br/>deterministic first,<br/>outcome over path"]
+  E --> F["Read transcripts"]
+  F --> G["Watch for saturation"]
+  G --> H["Maintain the suite"]
+```
+
+Two observations from the post are worth keeping: a 0% pass rate over many trials usually signals a
+**broken task**, not an incapable agent; and bugs in eval infrastructure can badly distort a score
+(the post cites a score that went from 42% to 95% once benchmark bugs were fixed).
+
+## A note on the AWS article
+
+The study plan also cites *Evaluating Deep Agents using LangSmith on AWS* (AWS Machine Learning
+blog). At the time of writing, the page returned only site navigation, without the article body: we
+therefore do not summarise it rather than reconstruct its content from memory.
+
+## Key takeaways
+
+- Deterministic first, LLM for the rest, humans to calibrate.
+- Binary rather than scales; grade the outcome, not the path.
+- Put negative cases in the set, or you cannot know whether the judge can say no.
+- Tell agent failures from evaluator failures, down to the exit codes.
+
+## Sources
+
+- Moreira, V. (2026). *Agent Evaluation Readiness Checklist*. LangChain.
+  <https://www.langchain.com/blog/agent-evaluation-readiness-checklist>
+- Grace, M., Hadfield, J., Olivares, R., De Jonghe, J. (2026). *Demystifying evals for AI agents*.
+  Anthropic Engineering. <https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents>
+- *Evaluating Deep Agents using LangSmith on AWS*. AWS Machine Learning Blog (not read, see above).
+  <https://aws.amazon.com/blogs/machine-learning/evaluating-deep-agents-using-langsmith-on-aws/>
