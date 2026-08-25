@@ -35,6 +35,7 @@ website:
       - section: "Évaluation offline"
         contents:
           - golden-set.qmd
+          - harness-lab.qmd
   page-footer:
     left: "Wilson Goma, 2026. MIT License."
     right: "Quarto"
