@@ -45,6 +45,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="replace the answers of K positives by their degraded version",
     )
     run.add_argument("--json", type=Path, help="also write the full report as JSON")
+
+    stab = sub.add_parser("stability", help="judge every item N times live and report agreement")
+    stab.add_argument("--golden", type=Path, default=DEFAULT_GOLDEN_PATH)
+    stab.add_argument("--runs", type=int, default=3)
+    stab.add_argument("--out", type=Path, default=None, help="default: reports/stability.json")
     return parser
 
 
@@ -69,9 +74,25 @@ def cmd_run(args: argparse.Namespace) -> int:
     return report.exit_code
 
 
+def cmd_stability(args: argparse.Namespace) -> int:
+    from agent_evals.stability import DEFAULT_STABILITY_PATH, run_stability
+
+    try:
+        report = run_stability(load_golden(args.golden), n_runs=args.runs)
+    except JudgeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_JUDGE_ERROR
+    path = report.save(args.out or DEFAULT_STABILITY_PATH)
+    print(f"model={report.model} runs={report.n_runs} items={len(report.items)}")
+    print(f"consistency_rate={report.consistency_rate:.3f} unstable={report.unstable_items}")
+    print(f"faithfulness per run={[round(r, 3) for r in report.run_rates()]}")
+    print(f"written to {path}")
+    return 0 if report.consistency_rate == 1 else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return {"run": cmd_run}[args.command](args)
+    return {"run": cmd_run, "stability": cmd_stability}[args.command](args)
 
 
 if __name__ == "__main__":
