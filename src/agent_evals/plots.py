@@ -327,3 +327,39 @@ def plot_meltdown(actions, w=5, theta=1.711):
     bottom.set_ylim(0, 2.6)
     fig.tight_layout()
     return fig
+
+
+# --- golden set --------------------------------------------------------------------
+
+
+def plot_golden_composition(cases):
+    """Horizontal bars: number of cases per category, positives in blue, traps in orange."""
+    order = [
+        "grounded",
+        "grounded_no_citation",
+        "trap_unsupported",
+        "trap_contradiction",
+        "trap_extrapolation",
+    ]
+    counts = [sum(c.category == cat for c in cases) for cat in order]
+    colors = [SERIES[0], SERIES[0], SERIES[1], SERIES[1], SERIES[1]]
+    fig, ax = plt.subplots(figsize=(7, 2.8))
+    bars = ax.barh(range(len(order)), counts, color=colors, height=0.6, zorder=3)
+    for bar, n in zip(bars, counts, strict=True):
+        ax.text(
+            bar.get_width() + 0.1,
+            bar.get_y() + bar.get_height() / 2,
+            str(n),
+            va="center",
+            fontsize=9,
+            color=INK,
+        )
+    ax.set_yticks(range(len(order)))
+    ax.set_yticklabels([t(f"golden.cat.{c}") for c in order])
+    ax.invert_yaxis()
+    ax.set_xlabel(t("golden.composition.x"))
+    ax.grid(axis="y", visible=False)
+    ax.set_xlim(0, max(counts) + 1)
+    ax.set_title(t("golden.composition.title"))
+    fig.tight_layout()
+    return fig

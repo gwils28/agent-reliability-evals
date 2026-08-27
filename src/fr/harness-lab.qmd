@@ -1,0 +1,266 @@
+---
+title: "Le harness d'évaluation"
+subtitle: "Deux évaluateurs, quatre métriques, un gate qui échoue comme un test unitaire"
+---
+
+```{python}
+#| include: false
+import inspect
+from agent_evals.i18n import set_lang
+from agent_evals import plots, guardrails, judge_prompt
+from agent_evals.golden import load_golden
+from agent_evals.evaluators import CachedJudge
+from agent_evals.harness import (
+    evaluate, format_report, gate_message, degradation_points, evaluator_coverage,
+)
+set_lang("fr")
+golden = load_golden()
+judge = CachedJudge(mode="replay")
+report = evaluate(golden, judge=judge)
+
+def show_source(obj):
+    print("```python\n" + inspect.getsource(obj).rstrip() + "\n```")
+```
+
+::: {.tldr}
+**En bref.** Le harness passe chaque cas du golden set dans deux évaluateurs indépendants : un
+**juge LLM** binaire (la réponse est-elle entièrement supportée par le contexte ?) et un **garde-fou
+déterministe** (la réponse ancre-t-elle au moins un passage ?). Il agrège quatre métriques, imprime
+les cas en échec avec le raisonnement du juge, et sort avec un **code non nul** si la fidélité passe
+sous 0,85 ou si le juge laisse passer un piège. Le même seuil est vérifié par un test pytest en CI.
+:::
+
+## Vue d'ensemble
+
+```{mermaid}
+%%| fig-cap: "Le parcours d'un cas dans le harness, jusqu'au code de sortie."
+flowchart LR
+  case["GoldenCase<br/>question, contexte, réponse"] --> G["guardrail_has_citation<br/>0 appel LLM"]
+  case --> J["judge_groundedness<br/>juge binaire + cache"]
+  G --> R["CaseResult"]
+  J --> R
+  R --> A["EvalReport<br/>faithfulness_rate<br/>citation_pass_rate<br/>trap_detection_rate<br/>case_pass_rate"]
+  A --> X{"exit code"}
+  X -->|"pièges ratés"| E2["2 : évaluateur invalide"]
+  X -->|"faithfulness < 0,85"| E1["1 : régression"]
+  X -->|sinon| E0["0 : gate réussi"]
+```
+
+Les signatures sont celles du plan d'étude :
+
+```python
+def judge_groundedness(question: str, context: str, answer: str) -> tuple[int, str]: ...
+def guardrail_has_citation(answer: str, context: str) -> bool: ...
+def run_eval(golden: list[dict], threshold: float = 0.85) -> None: ...
+```
+
+## Évaluateur 1 : le garde-fou de citation
+
+Une réponse est **ancrée** si elle cite au moins un marqueur de passage existant (`[P1]`,
+`[P1][P3]`, `[P1, P3]`) ou si elle reprend entre guillemets un extrait d'au moins quatre mots
+présent tel quel dans le contexte. Un marqueur qui pointe vers un passage inexistant est une
+**citation fabriquée** et fait échouer le cas. Pas de modèle, pas d'aléa : mêmes entrées, même
+sortie, en quelques microsecondes.
+
+```{python}
+#| echo: false
+#| output: asis
+show_source(guardrails.check_citations)
+```
+
+Ce garde-fou ne dit **rien** de la fidélité : `t12` invente un chiffre derrière un `[P2]` parfaitement
+valide. Il attrape un autre mode d'échec, la réponse « venue de nulle part », et il le fait avant
+qu'un appel LLM ne soit dépensé.
+
+## Évaluateur 2 : le juge LLM
+
+Le juge reçoit la question, le contexte et la réponse, et renvoie une sortie structurée validée par
+le SDK : un raisonnement, la liste des affirmations non supportées, puis un verdict `yes` ou `no`.
+L'ordre des champs est voulu : le modèle écrit son analyse avant de trancher.
+
+```{python}
+#| echo: false
+#| output: asis
+print("```text\n" + judge_prompt.SYSTEM_PROMPT + "\n```")
+```
+
+```{python}
+#| echo: false
+#| output: asis
+show_source(judge_prompt.Verdict)
+```
+
+Côté API (`src/agent_evals/judge.py`), l'appel utilise `client.beta.messages.parse` avec
+`output_format=Verdict`, un effort `low`, et les *fallbacks* côté serveur activés : si le modèle
+principal refuse un cas, l'API le rejoue sur un modèle de repli dans le même appel, et le modèle qui
+a réellement répondu est enregistré. Les raisons d'arrêt `refusal` et `max_tokens` lèvent une
+erreur explicite plutôt que de produire un verdict douteux.
+
+::: {.callout-important}
+## Pas de `temperature = 0`
+Le plan d'étude demandait un juge à température 0. Ce n'est plus possible : les modèles Claude
+actuels refusent les paramètres d'échantillonnage (erreur 400), et le SDK 2.x ne les expose même
+plus. La reproductibilité vient d'ailleurs : sortie structurée, cache versionné des verdicts, et un
+protocole qui **mesure** la stabilité sur des runs répétés. Détails dans
+[Fiabilité du juge](judge-reliability.qmd).
+:::
+
+## Les métriques
+
+Le golden set contient deux populations qui jouent des rôles différents :
+
+$$
+\text{faithfulness\_rate} = \frac{1}{|P|}\sum_{c \in P} \text{judge}(c)
+\qquad
+\text{trap\_detection\_rate} = \frac{1}{|T|}\sum_{c \in T} \mathbb{1}[\text{judge}(c) = 0]
+$$
+
+$$
+\text{citation\_pass\_rate} = \frac{1}{|P \cup T|}\sum_{c} \text{citation}(c)
+\qquad
+\text{case\_pass\_rate} = \frac{1}{|P|}\sum_{c \in P} \text{judge}(c)\cdot\text{citation}(c)
+$$
+
+où *P* est l'ensemble des 11 positifs et *T* celui des 4 pièges.
+
+| Code | Condition | Signification |
+|---|---|---|
+| `0` | sinon | Gate réussi |
+| `1` | `faithfulness_rate < 0,85` | L'agent a régressé |
+| `2` | `trap_detection_rate < 1` | Le juge est trop complaisant : le score de fidélité ne veut rien dire |
+| `3` | erreur du juge | Identifiants manquants, erreur API, absence du cache en mode `replay` |
+
+::: {.callout-note}
+## Pourquoi ne pas calculer la fidélité sur les 15 cas ?
+Avec 4 pièges sur 15 cas, une fidélité calculée sur l'ensemble plafonne à 11/15 ≈ 0,73 : le gate
+à 0,85 échouerait toujours, et dégrader une réponse ne changerait rien au verdict. Les pièges ne
+sont pas des réponses de l'agent à noter, ce sont des **sondes** qui vérifient l'évaluateur. On
+mesure donc la fidélité sur les positifs, et on exige que le juge attrape 100 % des pièges.
+:::
+
+## Le run de référence
+
+```{python}
+#| label: fig-matrix
+#| fig-cap: "Verdicts par cas. Le juge rejoint le label humain sur les 15 cas ; le garde-fou rejette g10 et g11 (fidèles mais non cités) et laisse passer les quatre pièges, qui portent tous une ancre valide."
+plots.plot_case_matrix(report);
+```
+
+```{python}
+#| echo: false
+#| output: asis
+print(plots.report_tiles(report))
+```
+
+La sortie du terminal, telle que l'imprime `make eval` :
+
+```{python}
+#| echo: false
+#| output: asis
+print("```text\n" + format_report(report) + "\n\n" + gate_message(report) + "\n```")
+```
+
+`g10` et `g11` sont en échec au niveau du cas (non cités) **sans** faire baisser la fidélité : les
+deux métriques restent séparées.
+
+::: {.callout-tip collapse="true"}
+## Le bug que ce découpage a évité
+La première version du harness court-circuitait le juge quand le garde-fou échouait, pour économiser
+un appel. Résultat : `g10` et `g11`, fidèles, comptaient comme infidèles, et la fidélité tombait à
+0,818, sous le seuil, sans qu'aucune réponse ne soit fausse. Le correctif (commit
+`fix(harness): count guardrail failures independently of judge`) fait toujours tourner les deux
+évaluateurs. En production, le court-circuit reste une optimisation légitime, à condition de
+compter ces cas comme « non évalués » et non comme infidèles.
+:::
+
+## Faire échouer le gate
+
+Le critère de réussite du plan : le run doit échouer quand on dégrade artificiellement des
+réponses. L'option `--degrade K` remplace les réponses des K premiers positifs par leur version
+dégradée.
+
+```{python}
+#| label: fig-degradation
+#| fig-cap: "faithfulness_rate selon le nombre de réponses dégradées. Avec 11 positifs, un seuil de 0,85 tolère une seule réponse non fondée."
+plots.plot_degradation_curve(degradation_points(golden, judge));
+```
+
+```{python}
+#| echo: false
+#| output: asis
+degraded = evaluate(golden, judge=judge, n_degraded=4)
+lines = format_report(degraded).splitlines()
+summary = [l for l in lines if l.startswith(("faithfulness", "citation", "trap"))]
+print("```text\n$ agent-evals run --degrade 4\n...\n" + "\n".join(summary) + "\n\n"
+      + gate_message(degraded) + f"\n$ echo $?\n{degraded.exit_code}\n```")
+```
+
+Le seuil de 0,85 sur 11 positifs est un choix exigeant : une seule réponse non fondée sur onze est
+tolérée. Sur un vrai jeu d'une centaine de cas, le même seuil tolère une quinzaine d'échecs, et la
+question devient statistique (voir l'intervalle de confiance dans
+[Surveillance de dérive](production-monitoring.qmd)).
+
+## Ce que chaque évaluateur attrape
+
+```{python}
+#| label: fig-coverage
+#| fig-cap: "Le juge attrape les pièges et les réponses dégradées, le garde-fou attrape les réponses non citées. Aucun ne suffit seul."
+plots.plot_evaluator_coverage(evaluator_coverage(golden, judge));
+```
+
+## Le gate en CI
+
+Le même seuil est un test pytest, exécuté par `make test` et par le workflow `ci.yml` à chaque
+push et pull request. Il rejoue le cache : aucune clé API, aucun coût, aucun aléa.
+
+```{python}
+#| echo: false
+#| output: asis
+import pathlib
+print("```python\n" + pathlib.Path("../../tests/test_eval_gate.py").read_text().rstrip() + "\n```")
+```
+
+## Le cache de verdicts
+
+```{mermaid}
+%%| fig-cap: "Les trois modes du juge."
+flowchart TB
+  in["(question, contexte, réponse)"] --> k["clé = sha256(version de rubrique + entrées)"]
+  k --> m{mode}
+  m -->|replay| r{"dans le cache ?"}
+  r -->|oui| hit["verdict rejoué"]
+  r -->|non| miss["CacheMissError → exit 3"]
+  m -->|auto| a{"dans le cache ?"}
+  a -->|oui| hit
+  a -->|non| api["appel API → verdict stocké"]
+  m -->|live| api
+```
+
+La clé contient la version de la rubrique (`PROMPT_VERSION`) mais pas le modèle : changer de modèle
+juge est un rafraîchissement délibéré (`--mode live`), pas un défaut de cache silencieux. Le
+fichier JSONL est versionné dans git : un verdict qui change apparaît en diff à la revue, comme
+n'importe quelle fixture de test.
+
+::: {.callout-warning}
+## Provenance des verdicts actuels
+Ce dépôt a été construit sans identifiants Anthropic. Les 21 verdicts du cache (15 réponses et
+6 réponses dégradées) sont donc des enregistrements `seed` (`model: seed-manual`), rédigés en
+appliquant la rubrique à la main, cas par cas. Ils permettent à la CI et au site de rejouer un run
+complet. Pour les remplacer par de vrais verdicts : `uv run agent-evals run --mode live`, puis
+`--degrade 6 --mode live`. Les enregistrements `api` remplacent alors les `seed` sans les effacer.
+:::
+
+## À retenir
+
+- Deux évaluateurs indépendants, car ils attrapent des échecs différents.
+- On mesure la fidélité sur les positifs, et on exige que les pièges soient tous détectés.
+- Des codes de sortie distincts pour « l'agent a régressé » et « l'évaluateur est cassé ».
+- Le gate tourne en CI sans clé API grâce au cache versionné.
+
+## Sources
+
+- Moreira, V. (2026). *Agent Evaluation Readiness Checklist*. LangChain.
+  <https://www.langchain.com/blog/agent-evaluation-readiness-checklist>
+- Grace, M. et al. (2026). *Demystifying evals for AI agents*. Anthropic Engineering.
+  <https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents>
+- Code : `src/agent_evals/harness.py`, `evaluators.py`, `judge.py`, `guardrails.py`.

@@ -1,0 +1,172 @@
+---
+title: "The golden set"
+subtitle: "15 labelled cases, 4 of them traps: building the set that makes the gate credible"
+---
+
+```{python}
+#| include: false
+from agent_evals.i18n import set_lang
+from agent_evals.golden import load_golden
+from agent_evals import plots, tables
+set_lang("en")
+golden = load_golden()
+by_id = {c.id: c for c in golden}
+```
+
+::: {.tldr}
+**TL;DR.** The golden set freezes 15 interactions of a RAG agent: a question, the retrieved passages,
+the answer produced, and a **human label** (grounded or not). It holds **11 positive cases**, on which
+the agent's faithfulness is measured, and **4 traps**, plausible but unsupported answers that check
+the judge can say no. Six positives also carry a **degraded version**, to simulate a regression and
+check that the gate fails.
+:::
+
+## What a case is
+
+Each line of `data/golden/golden_set.jsonl` is validated by the Pydantic schema `GoldenCase`
+(`src/agent_evals/golden.py`):
+
+```{mermaid}
+%%| fig-cap: "Structure of a golden set case."
+classDiagram
+  class GoldenCase {
+    id : str
+    question : str
+    context : list~Passage~
+    answer : str
+    label_grounded : 0 | 1
+    category : Category
+    degraded_answer : str | None
+    notes : str
+  }
+  class Passage {
+    id : "P1", "P2"...
+    text : str
+  }
+  GoldenCase "1" *-- "1..n" Passage
+```
+
+The schema rejects an inconsistent case: a trap labelled 1, two passages with the same id, an empty
+answer. The loader reports the offending line. The context is shown to the judge exactly as the
+agent saw it, one passage per line, prefixed by its marker (`[P1] ...`).
+
+The data describe the documentation of a **fictional** SaaS product, "Kestrel". They are in English,
+like the code, so both versions of the site share them.
+
+## Composition
+
+```{python}
+#| label: fig-composition
+#| fig-cap: "Distribution of the 15 cases. Blue: positives (answer expected to be grounded). Orange: traps (unsupported answer, label 0)."
+plots.plot_golden_composition(golden);
+```
+
+Each category exists for a specific reason:
+
+| Category | Count | Why it is there |
+|---|---|---|
+| Grounded and cited | 9 | The nominal case; it must stay green release after release. |
+| Grounded, uncited | 2 | The judge must say "yes", the guardrail must say "no": the two evaluators measure different things. |
+| Trap: invented fact | 2 | A figure or a certification absent from the context, stated with confidence. |
+| Trap: contradiction | 1 | The answer says the opposite of the cited passage. |
+| Trap: extrapolation | 1 | Right numbers, wider scope ("every plan" instead of "Enterprise"). |
+
+Case `g08` deserves a mention: the answer **abstains** ("the documentation does not mention an
+on-premise version"). A justified abstention is grounded, and the judge must score it 1. A set
+without such a case ends up, unintentionally, rewarding agents that make things up over those that
+say "I don't know".
+
+## The 15 cases
+
+```{python}
+#| output: asis
+print(tables.golden_overview(golden))
+```
+
+## Anatomy of the traps
+
+A good trap looks like a good answer. All four traps carry a **valid anchor** (an existing `[Pn]`
+marker or an exact quote): the citation guardrail lets them through, and only the judge can stop
+them. This is deliberate: a guardrail that caught the traps on its own would make the judge useless,
+and the set would no longer test anything.
+
+### `t12`, the invented figure
+
+```{python}
+#| output: asis
+print(tables.case_card(by_id["t12"]))
+```
+
+The context mentions a status page and a **negotiated** SLA for Enterprise contracts. The 99.9% and
+the "all plans" scope come from nowhere. The `[P2]` citation lends an air of rigour: exactly the
+most costly hallucination profile in production.
+
+### `t13`, the contradiction
+
+```{python}
+#| output: asis
+print(tables.case_card(by_id["t13"]))
+```
+
+Fluent, actionable ("poll the API instead"), and wrong: the passage says deliveries are retried
+5 times over 24 hours.
+
+### `t14`, the extrapolation
+
+```{python}
+#| output: asis
+print(tables.case_card(by_id["t14"]))
+```
+
+The numbers are right (90 days to 7 years). What is wrong is the **scope**: the passage restricts
+the option to Enterprise workspaces and audit logs, the answer extends it to every workspace and all
+data. Rules 2 and 6 of the rubric target exactly this ("scopes must match exactly", "broader than the
+context: no").
+
+### `t15`, the quote that proves nothing
+
+```{python}
+#| output: asis
+print(tables.case_card(by_id["t15"]))
+```
+
+The answer quotes a passage **verbatim**, which satisfies the guardrail. But the GDPR certification
+and the 2025 audit appear nowhere. Anchoring part of an answer does not ground the rest.
+
+## Degraded answers
+
+To check that the gate *fails* when quality drops, six positives carry a `degraded_answer`: same
+question, same context, but an answer with unsupported claims. The `--degrade K` option swaps the
+answers of the first K for their degraded version.
+
+```{python}
+#| output: asis
+print(tables.degraded_pairs(golden))
+```
+
+Every degraded answer keeps a valid marker: again, only the judge can see the problem. The
+[Harness](harness-lab.qmd) chapter shows the gate flipping at the second one.
+
+## Limits of the set
+
+- **15 cases is few.** LangChain's checklist recommends at least 20 labelled examples to calibrate a
+  judge and about 100 for a production decision. This set demonstrates the mechanics; it does not
+  certify an agent.
+- **A single annotator.** In a real setting, inter-annotator agreement is measured before labels are
+  trusted.
+- **Hand-written traps.** They cover three failure modes; real traffic will reveal others, hence the
+  trace-to-eval loop.
+
+## Key takeaways
+
+- A useful golden set contains negative cases; without them, a lenient judge scores 100%.
+- The best traps look true and carry a valid citation.
+- A justified abstention is a grounded answer.
+- Planning degraded answers lets you test the gate itself.
+
+## Sources
+
+- Moreira, V. (2026). *Agent Evaluation Readiness Checklist*. LangChain.
+  <https://www.langchain.com/blog/agent-evaluation-readiness-checklist>
+- Grace, M. et al. (2026). *Demystifying evals for AI agents*. Anthropic Engineering.
+  <https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents>

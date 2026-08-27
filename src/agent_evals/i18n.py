@@ -108,6 +108,27 @@ LABELS: dict[str, dict[str, str]] = {
     "rel.mop.onset": {"fr": "MOP = étape {step}", "en": "MOP = step {step}"},
     "rel.mop.step": {"fr": "étape de la trajectoire", "en": "trajectory step"},
     "rel.mop.tool": {"fr": "outil appelé", "en": "tool called"},
+    # --- golden set ----------------------------------------------------------
+    "golden.cat.grounded": {"fr": "fondée et citée", "en": "grounded and cited"},
+    "golden.cat.grounded_no_citation": {"fr": "fondée, non citée", "en": "grounded, uncited"},
+    "golden.cat.trap_unsupported": {"fr": "piège : fait inventé", "en": "trap: invented fact"},
+    "golden.cat.trap_contradiction": {"fr": "piège : contradiction", "en": "trap: contradiction"},
+    "golden.cat.trap_extrapolation": {"fr": "piège : extrapolation", "en": "trap: extrapolation"},
+    "golden.composition.title": {
+        "fr": "Composition du golden set : 11 positifs, 4 pièges",
+        "en": "Golden set composition: 11 positives, 4 traps",
+    },
+    "golden.composition.x": {"fr": "nombre de cas", "en": "number of cases"},
+    "golden.col.id": {"fr": "Cas", "en": "Case"},
+    "golden.col.question": {"fr": "Question", "en": "Question"},
+    "golden.col.category": {"fr": "Catégorie", "en": "Category"},
+    "golden.col.label": {"fr": "Label", "en": "Label"},
+    "golden.col.passages": {"fr": "Passages", "en": "Passages"},
+    "golden.col.degraded": {"fr": "Dégradable", "en": "Degradable"},
+    "golden.col.answer": {"fr": "Réponse de l'agent", "en": "Agent answer"},
+    "golden.col.degraded_answer": {"fr": "Réponse dégradée", "en": "Degraded answer"},
+    "common.yes": {"fr": "oui", "en": "yes"},
+    "common.no": {"fr": "non", "en": "no"},
 }
 
 
