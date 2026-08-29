@@ -1,0 +1,231 @@
+---
+title: "Fiabilité du juge"
+subtitle: "Qui évalue l'évaluateur ? Reproductibilité sans température, accord avec l'humain, stabilité mesurée"
+---
+
+```{python}
+#| include: false
+from pathlib import Path
+from agent_evals.i18n import set_lang, t
+from agent_evals import plots
+from agent_evals.cache import VerdictCache
+from agent_evals.golden import load_golden
+from agent_evals.metrics import confusion, wilson_interval, gate_flip_probability
+from agent_evals.stability import stability_items, StabilityReport, DEFAULT_STABILITY_PATH
+set_lang("fr")
+golden = load_golden()
+cache = VerdictCache()
+items = stability_items(golden)
+y_true = [expected for _, expected, _, _ in items]
+y_pred = [cache.get(cache.key(c.question, c.context_text, a)).score for _, _, c, a in items]
+cm = confusion(y_true, y_pred)
+sources = {r["source"] for r in cache}
+```
+
+::: {.tldr}
+**En bref.** Un juge LLM est un modèle, avec ses erreurs et sa variabilité. Avant de faire confiance
+à son score, il faut savoir (1) s'il est **d'accord avec l'humain**, mesuré par une matrice de
+confusion et un kappa de Cohen, et (2) s'il est **stable**, c'est-à-dire s'il rend le même verdict
+quand on lui repose la même question. Les modèles Claude actuels n'acceptent plus de paramètre
+`temperature` : la stabilité ne se configure pas, elle se **mesure**, et le cache de verdicts la
+garantit ensuite en CI.
+:::
+
+## Pourquoi le juge doit être évalué
+
+Le gate de release repose entièrement sur le juge. S'il est trop **complaisant**, il laisse passer
+des hallucinations et le gate devient décoratif ; s'il est trop **sévère**, il bloque des releases
+saines et l'équipe finit par l'ignorer ; s'il est **instable**, la même release passe un jour et
+échoue le lendemain. Le billet d'Anthropic rappelle que les évaluateurs à base de modèle sont
+flexibles mais non déterministes, et qu'ils doivent être calibrés contre des humains. La checklist
+de LangChain en fait un item à part entière : calibrer le juge LLM contre les préférences humaines.
+
+```{mermaid}
+%%| fig-cap: "Les trois questions à poser à un juge, et l'outil qui y répond dans ce dépôt."
+flowchart LR
+  Q1["Sait-il dire non ?"] --> A1["Pièges du golden set<br/>trap_detection_rate = 1<br/>sinon exit 2"]
+  Q2["Est-il d'accord<br/>avec l'humain ?"] --> A2["Matrice de confusion<br/>kappa de Cohen<br/>metrics.py"]
+  Q3["Rend-il le même<br/>verdict deux fois ?"] --> A3["Protocole de stabilité<br/>agent-evals stability<br/>stability.py"]
+```
+
+## Accord avec l'humain
+
+On compare le verdict du juge au label humain sur les 21 items disponibles : les 15 réponses du
+golden set et les 6 réponses dégradées (dont le label attendu est 0). La classe « positive » est
+*non fondée*, car c'est l'hallucination que l'on cherche à détecter.
+
+```{python}
+#| label: fig-confusion
+#| fig-cap: "Verdicts du juge (cache actuel) contre labels humains, sur 21 items. Le coin dangereux est en haut à droite : une hallucination que le juge valide."
+plots.plot_confusion(cm);
+```
+
+```{python}
+#| echo: false
+#| output: asis
+print(plots.kpi_tiles([
+    (f"{cm.recall:.2f}", t("judge.kpi.recall")),
+    (f"{cm.precision:.2f}", t("judge.kpi.precision")),
+    (f"{cm.cohen_kappa:.2f}", t("judge.kpi.kappa")),
+    (f"{cm.n}", t("judge.kpi.n")),
+]))
+```
+
+Pourquoi le kappa plutôt que l'exactitude ? Parce que l'exactitude récompense le hasard : sur un jeu
+où 80 % des réponses sont fondées, un juge qui dit toujours « oui » obtient 80 % d'exactitude et un
+kappa de 0. Le kappa corrige l'accord attendu par chance ; 1 signifie un accord parfait, 0 un accord
+de niveau aléatoire.
+
+::: {.callout-warning}
+## Lire ces chiffres avec prudence
+```{python}
+#| echo: false
+#| output: asis
+if sources == {"seed"}:
+    print("Les verdicts actuels du cache sont des **seeds** rédigés à la main en appliquant la "
+          "rubrique, par la même personne qui a écrit les labels : l'accord parfait affiché ici "
+          "est donc attendu et ne prouve rien sur un vrai modèle. Il montre la mécanique. Après un "
+          "`agent-evals run --mode live` (puis `--degrade 6 --mode live`), cette page recalcule la "
+          "matrice sur les verdicts réels du modèle.")
+else:
+    print("Le cache contient des verdicts produits par l'API (`source: api`) : la matrice "
+          "ci-dessus reflète le comportement réel du modèle juge.")
+```
+Même avec de vrais verdicts, 21 items restent peu : la checklist de LangChain recommande au moins
+20 exemples labellisés pour commencer à calibrer un juge, et environ 100 pour une confiance de
+niveau production.
+:::
+
+## Reproductibilité sans `temperature`
+
+Le plan d'étude demandait un juge à température 0 pour la reproductibilité. Deux faits rendent
+cette consigne caduque :
+
+1. depuis la version d'API du 2026-10-21, une requête qui envoie `temperature`, `top_p` ou `top_k`
+   est refusée (erreur 400) sur tous les modèles, et les modèles récents les refusaient déjà ;
+2. même quand elle existait, la température 0 ne garantissait pas un déterminisme strict.
+
+La reproductibilité est donc obtenue autrement, à trois niveaux :
+
+| Niveau | Mécanisme | Garantie |
+|---|---|---|
+| Format | Sortie structurée validée (`output_format=Verdict`) | Toujours un `yes`/`no` exploitable, jamais un texte à parser |
+| Décision | Rubrique stricte, règles numérotées, doute = « non » | Moins de cas limites où le modèle hésite |
+| Run | Cache versionné, clé = rubrique + entrées | Mêmes cas, même score, octet pour octet, en CI et sur ce site |
+
+Le cache rend le harness **idempotent par construction**. Mais il ne dit rien de la stabilité du
+modèle lui-même : si l'on vide le cache, obtient-on les mêmes verdicts ? C'est ce que mesure le
+protocole suivant.
+
+## Le protocole de stabilité
+
+`agent-evals stability --runs 3` juge chacun des 21 items trois fois, **sans** cache, et rapporte
+pour chaque item si les trois verdicts concordent. C'est l'équivalent, pour l'évaluateur, du
+`pass^k` du chapitre [Science de la fiabilité](reliability-science.qmd) : un item n'est stable que
+s'il obtient *k* verdicts identiques sur *k*.
+
+```bash
+export ANTHROPIC_API_KEY=...        # ou : ant auth login
+uv run agent-evals stability --runs 3
+# model=claude-opus-5-5 runs=3 items=21
+# consistency_rate=... unstable=[...]
+# faithfulness per run=[..., ..., ...]
+# written to reports/stability.json
+```
+
+Le code de sortie vaut 0 si `consistency_rate == 1` (critère « bonus senior » du plan : mêmes cas,
+même score sur 3 runs), 1 sinon. Le coût est de 21 × 3 = 63 appels.
+
+```{python}
+#| echo: false
+#| output: asis
+if Path(DEFAULT_STABILITY_PATH).exists():
+    stab = StabilityReport.load(DEFAULT_STABILITY_PATH)
+    print(f"Dernière mesure : modèle `{stab.model}`, {stab.n_runs} runs, "
+          f"`consistency_rate` = {stab.consistency_rate:.3f}.")
+else:
+    print("::: {.callout-note}\n## Pas encore de mesure\nAucun fichier `reports/stability.json` "
+          "n'est présent : le protocole n'a pas encore été lancé avec des identifiants. Dès qu'il "
+          "l'est, cette section affiche la grille des verdicts par run.\n:::")
+```
+
+```{python}
+#| echo: false
+if Path(DEFAULT_STABILITY_PATH).exists():
+    plots.plot_stability(StabilityReport.load(DEFAULT_STABILITY_PATH));
+```
+
+### Ce que coûte un juge instable
+
+Supposons que le juge inverse chaque verdict avec une probabilité ε, indépendamment. Le nombre de
+verdicts « fondée » sur les 11 positifs suit alors une somme de deux lois binomiales, et l'on peut
+calculer exactement la probabilité que deux runs du gate rendent des décisions différentes
+(`metrics.gate_flip_probability`).
+
+```{python}
+#| label: fig-flip
+#| fig-cap: "Probabilité que deux runs du gate divergent, selon le taux d'inversion du juge. Le danger est maximal quand l'agent est juste au-dessus du seuil (10/11 = 0,91)."
+plots.plot_gate_flip();
+```
+
+```{python}
+#| echo: false
+#| output: asis
+p = gate_flip_probability(11, 10, 0.05, 0.85)
+print(f"Avec 10 réponses réellement fidèles sur 11, un juge qui inverse **5 %** de ses verdicts "
+      f"fait diverger deux runs du gate dans **{p*100:.0f} %** des cas : autant tirer à pile ou face. "
+      "C'est la raison pour laquelle on mesure la stabilité avant de brancher un juge sur la CI, "
+      "et pour laquelle on rejoue ensuite des verdicts figés plutôt que de rappeler le modèle à "
+      "chaque build.")
+```
+
+## Combien de cas faut-il ?
+
+Le taux observé sur 11 cas n'est qu'une estimation. L'intervalle de Wilson donne la plage plausible
+du vrai taux de fidélité ; pour **prouver** que l'agent dépasse 0,85, c'est la borne basse qui doit
+franchir le seuil.
+
+```{python}
+#| label: fig-wilson
+#| fig-cap: "Borne basse de l'intervalle de Wilson à 95 % selon le nombre de cas. Même un 11/11 parfait ne prouve qu'une fidélité supérieure à 0,74."
+plots.plot_wilson_lower_bound();
+```
+
+```{python}
+#| echo: false
+#| output: asis
+lo, hi = wilson_interval(11, 11)
+print(f"Un score parfait sur nos 11 positifs donne un intervalle [{lo:.2f} ; {hi:.2f}]. Il faut "
+      "environ 23 cas tous réussis, ou une cinquantaine de cas à 95 %, pour que la borne basse "
+      "dépasse 0,85. Le gate de ce dépôt est donc un **détecteur de régression** (il échoue quand "
+      "une réponse connue se dégrade), pas une preuve statistique de qualité.")
+```
+
+## Les biais connus des juges LLM, et les parades de ce dépôt
+
+| Risque | Manifestation | Parade ici |
+|---|---|---|
+| Complaisance | Le juge valide des réponses plausibles mais non fondées | Pièges obligatoires, exit 2 si l'un passe |
+| Confiance dans la citation | Un `[P2]` suffit à convaincre le juge | Règle 3 de la rubrique ; pièges `t12` à `t15` tous cités |
+| Connaissances externes | Le juge valide un fait vrai dans le monde mais absent du contexte | Règle 1 : juger uniquement contre le contexte |
+| Hésitation | Verdicts différents sur un cas limite | Sortie binaire, doute = « non », protocole de stabilité |
+| Dérive silencieuse | Changement de modèle ou de rubrique non tracé | `PROMPT_VERSION` dans la clé, modèle enregistré avec chaque verdict |
+
+## À retenir
+
+- Un juge se valide comme un modèle : accord avec l'humain (kappa) et stabilité (runs répétés).
+- La température n'est plus un levier ; la reproductibilité vient de la sortie structurée, du
+  cache versionné et de la mesure.
+- Un juge légèrement bruité suffit à rendre un gate aléatoire près du seuil.
+- 11 cas détectent une régression ; ils ne prouvent pas une qualité.
+
+## Sources
+
+- Grace, M. et al. (2026). *Demystifying evals for AI agents*. Anthropic Engineering.
+  <https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents>
+- Moreira, V. (2026). *Agent Evaluation Readiness Checklist*. LangChain.
+  <https://www.langchain.com/blog/agent-evaluation-readiness-checklist>
+- Wilson, E. B. (1927). Probable inference, the law of succession, and statistical inference.
+  *Journal of the American Statistical Association*, 22(158).
+- Cohen, J. (1960). A coefficient of agreement for nominal scales. *Educational and Psychological
+  Measurement*, 20(1).
