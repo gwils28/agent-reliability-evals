@@ -1,0 +1,226 @@
+---
+title: "Judge reliability"
+subtitle: "Who evaluates the evaluator? Reproducibility without temperature, agreement with humans, measured stability"
+---
+
+```{python}
+#| include: false
+from pathlib import Path
+from agent_evals.i18n import set_lang, t
+from agent_evals import plots
+from agent_evals.cache import VerdictCache
+from agent_evals.golden import load_golden
+from agent_evals.metrics import confusion, wilson_interval, gate_flip_probability
+from agent_evals.stability import stability_items, StabilityReport, DEFAULT_STABILITY_PATH
+set_lang("en")
+golden = load_golden()
+cache = VerdictCache()
+items = stability_items(golden)
+y_true = [expected for _, expected, _, _ in items]
+y_pred = [cache.get(cache.key(c.question, c.context_text, a)).score for _, _, c, a in items]
+cm = confusion(y_true, y_pred)
+sources = {r["source"] for r in cache}
+```
+
+::: {.tldr}
+**TL;DR.** An LLM judge is a model, with its errors and its variability. Before trusting its score
+you need to know (1) whether it **agrees with humans**, measured by a confusion matrix and Cohen's
+kappa, and (2) whether it is **stable**, i.e. whether it gives the same verdict when asked the same
+question again. Current Claude models no longer accept a `temperature` parameter: stability cannot be
+configured, it has to be **measured**, and the verdict cache then guarantees it in CI.
+:::
+
+## Why the judge must be evaluated
+
+The release gate rests entirely on the judge. If it is too **lenient**, hallucinations get through and
+the gate becomes decorative; if it is too **strict**, it blocks healthy releases and the team ends up
+ignoring it; if it is **unstable**, the same release passes one day and fails the next. Anthropic's
+post recalls that model-based graders are flexible but non-deterministic and must be calibrated
+against humans. LangChain's checklist makes it an item of its own: calibrate LLM judges against
+human preferences.
+
+```{mermaid}
+%%| fig-cap: "The three questions to ask a judge, and the tool that answers each in this repository."
+flowchart LR
+  Q1["Can it say no?"] --> A1["Golden set traps<br/>trap_detection_rate = 1<br/>else exit 2"]
+  Q2["Does it agree<br/>with humans?"] --> A2["Confusion matrix<br/>Cohen's kappa<br/>metrics.py"]
+  Q3["Does it give the same<br/>verdict twice?"] --> A3["Stability protocol<br/>agent-evals stability<br/>stability.py"]
+```
+
+## Agreement with humans
+
+We compare the judge's verdict with the human label on the 21 available items: the 15 golden set
+answers and the 6 degraded answers (whose expected label is 0). The "positive" class is *not
+grounded*, since the hallucination is what we want to detect.
+
+```{python}
+#| label: fig-confusion
+#| fig-cap: "Judge verdicts (current cache) vs human labels, on 21 items. The dangerous corner is top right: a hallucination the judge lets through."
+plots.plot_confusion(cm);
+```
+
+```{python}
+#| echo: false
+#| output: asis
+print(plots.kpi_tiles([
+    (f"{cm.recall:.2f}", t("judge.kpi.recall")),
+    (f"{cm.precision:.2f}", t("judge.kpi.precision")),
+    (f"{cm.cohen_kappa:.2f}", t("judge.kpi.kappa")),
+    (f"{cm.n}", t("judge.kpi.n")),
+]))
+```
+
+Why kappa rather than accuracy? Because accuracy rewards chance: on a set where 80% of answers are
+grounded, a judge that always says "yes" gets 80% accuracy and a kappa of 0. Kappa corrects for the
+agreement expected by chance; 1 means perfect agreement, 0 chance-level agreement.
+
+::: {.callout-warning}
+## Read these numbers with care
+```{python}
+#| echo: false
+#| output: asis
+if sources == {"seed"}:
+    print("The current cached verdicts are hand-written **seeds**, produced by applying the rubric, "
+          "by the same person who wrote the labels: the perfect agreement shown here is therefore "
+          "expected and proves nothing about a real model. It demonstrates the mechanics. After an "
+          "`agent-evals run --mode live` (then `--degrade 6 --mode live`), this page recomputes the "
+          "matrix on the model's real verdicts.")
+else:
+    print("The cache contains verdicts produced by the API (`source: api`): the matrix above "
+          "reflects the real behaviour of the judge model.")
+```
+Even with real verdicts, 21 items are few: LangChain's checklist recommends at least 20 labelled
+examples to start calibrating a judge, and about 100 for production-level confidence.
+:::
+
+## Reproducibility without `temperature`
+
+The study plan asked for a judge at temperature 0 for reproducibility. Two facts make that
+instruction obsolete:
+
+1. since API version 2026-10-21, a request that sends `temperature`, `top_p` or `top_k` is rejected
+   (400 error) on every model, and recent models already rejected them;
+2. even when it existed, temperature 0 did not guarantee strict determinism.
+
+Reproducibility is therefore obtained differently, at three levels:
+
+| Level | Mechanism | Guarantee |
+|---|---|---|
+| Format | Validated structured output (`output_format=Verdict`) | Always a usable `yes`/`no`, never free text to parse |
+| Decision | Strict rubric, numbered rules, doubt = "no" | Fewer borderline cases where the model hesitates |
+| Run | Versioned cache, key = rubric + inputs | Same cases, same score, byte for byte, in CI and on this site |
+
+The cache makes the harness **idempotent by construction**. But it says nothing about the stability
+of the model itself: if the cache is emptied, do we get the same verdicts? That is what the next
+protocol measures.
+
+## The stability protocol
+
+`agent-evals stability --runs 3` judges each of the 21 items three times, **without** the cache, and
+reports for each item whether the three verdicts agree. It is the evaluator's equivalent of the
+`pass^k` of the [Reliability science](reliability-science.qmd) chapter: an item is stable only if it
+gets *k* identical verdicts out of *k*.
+
+```bash
+export ANTHROPIC_API_KEY=...        # or: ant auth login
+uv run agent-evals stability --runs 3
+# model=claude-opus-5-5 runs=3 items=21
+# consistency_rate=... unstable=[...]
+# faithfulness per run=[..., ..., ...]
+# written to reports/stability.json
+```
+
+The exit code is 0 if `consistency_rate == 1` (the plan's "senior bonus" criterion: same cases, same
+score over 3 runs), 1 otherwise. It costs 21 × 3 = 63 calls.
+
+```{python}
+#| echo: false
+#| output: asis
+if Path(DEFAULT_STABILITY_PATH).exists():
+    stab = StabilityReport.load(DEFAULT_STABILITY_PATH)
+    print(f"Latest measurement: model `{stab.model}`, {stab.n_runs} runs, "
+          f"`consistency_rate` = {stab.consistency_rate:.3f}.")
+else:
+    print("::: {.callout-note}\n## No measurement yet\nThere is no `reports/stability.json` file: "
+          "the protocol has not been run with credentials yet. Once it has, this section shows "
+          "the grid of verdicts per run.\n:::")
+```
+
+```{python}
+#| echo: false
+if Path(DEFAULT_STABILITY_PATH).exists():
+    plots.plot_stability(StabilityReport.load(DEFAULT_STABILITY_PATH));
+```
+
+### What an unstable judge costs
+
+Suppose the judge flips each verdict with probability ε, independently. The number of "grounded"
+verdicts over the 11 positives then follows a sum of two binomials, and the probability that two
+gate runs reach different decisions can be computed exactly (`metrics.gate_flip_probability`).
+
+```{python}
+#| label: fig-flip
+#| fig-cap: "Probability that two gate runs disagree, as a function of the judge's flip rate. The danger peaks when the agent sits just above the threshold (10/11 = 0.91)."
+plots.plot_gate_flip();
+```
+
+```{python}
+#| echo: false
+#| output: asis
+p = gate_flip_probability(11, 10, 0.05, 0.85)
+print(f"With 10 truly faithful answers out of 11, a judge that flips **5%** of its verdicts makes "
+      f"two gate runs disagree **{p:.0%}** of the time: you might as well toss a coin. This is why "
+      "stability is measured before a judge is wired into CI, and why frozen verdicts are then "
+      "replayed instead of calling the model on every build.")
+```
+
+## How many cases are needed?
+
+The rate observed on 11 cases is only an estimate. The Wilson interval gives the plausible range of
+the true faithfulness rate; to **prove** that the agent exceeds 0.85, the lower bound must clear the
+threshold.
+
+```{python}
+#| label: fig-wilson
+#| fig-cap: "Lower bound of the 95% Wilson interval as a function of the number of cases. Even a perfect 11/11 only proves faithfulness above 0.74."
+plots.plot_wilson_lower_bound();
+```
+
+```{python}
+#| echo: false
+#| output: asis
+lo, hi = wilson_interval(11, 11)
+print(f"A perfect score on our 11 positives gives an interval [{lo:.2f}, {hi:.2f}]. It takes about "
+      "23 cases all passed, or about fifty cases at 95%, for the lower bound to exceed 0.85. The "
+      "gate in this repository is therefore a **regression detector** (it fails when a known answer "
+      "degrades), not a statistical proof of quality.")
+```
+
+## Known LLM-judge biases, and this repository's countermeasures
+
+| Risk | How it shows | Countermeasure here |
+|---|---|---|
+| Leniency | The judge passes plausible but unsupported answers | Mandatory traps, exit 2 if one gets through |
+| Trust in citations | A `[P2]` is enough to convince the judge | Rubric rule 3; traps `t12` to `t15` are all cited |
+| Outside knowledge | The judge passes a fact true in the world but absent from the context | Rule 1: judge only against the context |
+| Hesitation | Different verdicts on a borderline case | Binary output, doubt = "no", stability protocol |
+| Silent drift | Untracked change of model or rubric | `PROMPT_VERSION` in the key, model stored with each verdict |
+
+## Key takeaways
+
+- Validate a judge like a model: agreement with humans (kappa) and stability (repeated runs).
+- Temperature is no longer a lever; reproducibility comes from structured output, the versioned
+  cache and measurement.
+- A slightly noisy judge is enough to make a gate random near the threshold.
+- 11 cases detect a regression; they do not prove quality.
+
+## Sources
+
+- Grace, M. et al. (2026). *Demystifying evals for AI agents*. Anthropic Engineering.
+  <https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents>
+- Moreira, V. (2026). *Agent Evaluation Readiness Checklist*. LangChain.
+  <https://www.langchain.com/blog/agent-evaluation-readiness-checklist>
+- Wilson, E. B. (1927). Probable inference, the law of succession, and statistical inference.
+  *Journal of the American Statistical Association*, 22(158).
+- Cohen, J. (1960). A coefficient of agreement for nominal scales. *Educational and Psychological
+  Measurement*, 20(1).
