@@ -238,3 +238,60 @@ def detect_alerts(
                 alerts.append(Alert(signals.day[i], name, level, values[name][i]))
                 break
     return sorted(alerts, key=lambda a: (a.day, a.signal))
+
+
+# --- human loop and trace-to-eval -------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class QueueItem:
+    day: int
+    index: int
+    priority: int  # 0 = highest
+    reason: str
+
+
+def annotation_queue(
+    days: list[DayTraffic], relevance_threshold: float = 0.5, capacity_per_day: int = 20
+) -> list[QueueItem]:
+    """Sampled traces worth a human look, highest priority first, capped per day.
+
+    Priority 0: the judge says unfaithful while the answer is cited (a confident-looking
+    hallucination, or a judge error: either way a human must decide).
+    Priority 1: the judge says faithful but nothing is cited.
+    Priority 2: the judge says unfaithful and retrieval was weak (likely a coverage gap).
+    """
+    queue: list[QueueItem] = []
+    for d in days:
+        items = []
+        for i in np.flatnonzero(d.sampled):
+            if not d.faithful[i] and d.cited[i]:
+                items.append(QueueItem(d.day, int(i), 0, "judge=0, cited"))
+            elif d.faithful[i] and not d.cited[i]:
+                items.append(QueueItem(d.day, int(i), 1, "judge=1, uncited"))
+            elif not d.faithful[i] and d.reranker_top[i] < relevance_threshold:
+                items.append(QueueItem(d.day, int(i), 2, "judge=0, weak retrieval"))
+        queue.extend(sorted(items, key=lambda q: q.priority)[:capacity_per_day])
+    return queue
+
+
+def trace_to_golden_candidate(trace: dict, case_id: str) -> dict:
+    """Turn a production trace into a golden-set candidate awaiting a human label.
+
+    ``trace`` holds ``question``, ``passages`` (list of texts, in retrieval order),
+    ``answer`` and, optionally, the online ``judge_score`` and ``judge_reasoning``.
+    The label and category stay empty on purpose: the online judge's opinion is kept in
+    ``notes`` as a hint, never promoted to ground truth.
+    """
+    return {
+        "id": case_id,
+        "question": trace["question"],
+        "context": [{"id": f"P{i + 1}", "text": t} for i, t in enumerate(trace["passages"])],
+        "answer": trace["answer"],
+        "label_grounded": None,
+        "category": None,
+        "notes": (
+            f"from production; online judge={trace.get('judge_score')}: "
+            f"{trace.get('judge_reasoning', '')}"
+        ).strip(),
+    }
