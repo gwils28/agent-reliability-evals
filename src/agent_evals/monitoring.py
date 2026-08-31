@@ -20,7 +20,7 @@ docs that comes from this module is a simulation, labelled as such.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -81,3 +81,87 @@ def simulate_traffic(cfg: TrafficConfig | None = None) -> list[DayTraffic]:
             DayTraffic(d, emb, score, is_new, sampled, faithful, relevant, cited, guard, escalated)
         )
     return days
+
+
+# --- signals ------------------------------------------------------------------------
+
+
+def population_stability_index(expected: np.ndarray, actual: np.ndarray, bins: int = 10) -> float:
+    """PSI between two score samples, bins from the expected (calibration) quantiles.
+
+    Rule of thumb: < 0.1 stable, 0.1-0.25 moderate shift, > 0.25 major shift.
+    """
+    edges = np.quantile(expected, np.linspace(0, 1, bins + 1))
+    edges[0], edges[-1] = -np.inf, np.inf
+    e = np.histogram(expected, edges)[0] / len(expected)
+    a = np.histogram(actual, edges)[0] / len(actual)
+    e, a = np.clip(e, 1e-6, None), np.clip(a, 1e-6, None)
+    return float(np.sum((a - e) * np.log(a / e)))
+
+
+def centroid_drift(calibration: np.ndarray, current: np.ndarray) -> float:
+    """Euclidean distance between centroids, in units of the calibration spread."""
+    spread = np.sqrt(np.mean(np.sum((calibration - calibration.mean(0)) ** 2, axis=1)))
+    return float(np.linalg.norm(current.mean(0) - calibration.mean(0)) / spread)
+
+
+def out_of_distribution_rate(
+    calibration: np.ndarray, current: np.ndarray, quantile: float = 0.99, k: int = 512
+) -> float:
+    """Share of current queries farther from the calibration set than its own 99th percentile.
+
+    Distance = distance to the nearest of ``k`` reference calibration points (a cheap kNN
+    proxy). The cut-off is the ``quantile`` of that distance for held-out calibration points,
+    disjoint from the reference ones.
+    """
+    rng = np.random.default_rng(0)
+    idx = rng.permutation(len(calibration))
+    ref = calibration[idx[:k]]
+    held_out = calibration[idx[k : k + 2000]]
+
+    def nearest(x: np.ndarray) -> np.ndarray:
+        return np.sqrt(((x[:, None, :] - ref[None, :, :]) ** 2).sum(-1)).min(axis=1)
+
+    cut = np.quantile(nearest(held_out), quantile)
+    return float(np.mean(nearest(current) > cut))
+
+
+@dataclass
+class DailySignals:
+    day: list[int] = field(default_factory=list)
+    n_sampled: list[int] = field(default_factory=list)
+    faithfulness: list[float] = field(default_factory=list)
+    relevance: list[float] = field(default_factory=list)
+    no_doc_rate: list[float] = field(default_factory=list)
+    reranker_psi: list[float] = field(default_factory=list)
+    input_drift: list[float] = field(default_factory=list)
+    ood_rate: list[float] = field(default_factory=list)
+    guardrail_rate: list[float] = field(default_factory=list)
+    escalation_rate: list[float] = field(default_factory=list)
+    disagreements: list[int] = field(default_factory=list)
+    new_topic_share: list[float] = field(default_factory=list)  # simulation truth, not observable
+
+
+def compute_signals(days: list[DayTraffic], cfg: TrafficConfig | None = None) -> DailySignals:
+    """Daily reference-free signals, against a calibration window of the first days."""
+    cfg = cfg or TrafficConfig()
+    calib = days[: cfg.calibration_days]
+    calib_emb = np.concatenate([d.embeddings for d in calib])
+    calib_scores = np.concatenate([d.reranker_top for d in calib])
+    s = DailySignals()
+    for d in days:
+        smp = d.sampled
+        s.day.append(d.day)
+        s.n_sampled.append(int(smp.sum()))
+        s.faithfulness.append(float(d.faithful[smp].mean()))
+        s.relevance.append(float(d.relevant[smp].mean()))
+        s.no_doc_rate.append(float(np.mean(d.reranker_top < cfg.relevance_threshold)))
+        s.reranker_psi.append(population_stability_index(calib_scores, d.reranker_top))
+        s.input_drift.append(centroid_drift(calib_emb, d.embeddings))
+        s.ood_rate.append(out_of_distribution_rate(calib_emb, d.embeddings[:400]))
+        s.guardrail_rate.append(float(d.guardrail_triggered.mean()))
+        s.escalation_rate.append(float(d.escalated.mean()))
+        # Judge says unfaithful but the answer is cited, or the reverse: worth a human look.
+        s.disagreements.append(int(np.sum(smp & (d.faithful != d.cited))))
+        s.new_topic_share.append(float(d.new_topic.mean()))
+    return s
