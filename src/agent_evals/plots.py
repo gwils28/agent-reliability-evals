@@ -363,3 +363,164 @@ def plot_golden_composition(cases):
     ax.set_title(t("golden.composition.title"))
     fig.tight_layout()
     return fig
+
+
+# --- judge reliability -------------------------------------------------------------
+
+
+def plot_confusion(cm):
+    """2x2 matrix, rows = human label, columns = judge verdict, positive class = not grounded."""
+    cells = [
+        [(cm.tp, "tp", GOOD), (cm.fn, "fn", CRITICAL)],  # truly not grounded
+        [(cm.fp, "fp", WARNING), (cm.tn, "tn", GOOD)],  # truly grounded
+    ]
+    fig, ax = plt.subplots(figsize=(5.2, 4.2))
+    for r, row in enumerate(cells):
+        for c, (n, key, color) in enumerate(row):
+            ax.add_patch(
+                plt.Rectangle(
+                    (c + 0.04, r + 0.04),
+                    0.92,
+                    0.92,
+                    color=color,
+                    alpha=0.18 if n == 0 else 0.85,
+                    lw=0,
+                )
+            )
+            ink = INK if n == 0 or key == "fp" else "white"
+            ax.text(
+                c + 0.5,
+                r + 0.42,
+                str(n),
+                ha="center",
+                va="center",
+                fontsize=22,
+                fontweight="bold",
+                color=ink,
+            )
+            ax.text(
+                c + 0.5,
+                r + 0.72,
+                t(f"judge.cm.{key}"),
+                ha="center",
+                va="center",
+                fontsize=9,
+                color=ink,
+            )
+    ax.set_xlim(0, 2)
+    ax.set_ylim(2, 0)
+    ax.set_xticks([0.5, 1.5])
+    ax.set_xticklabels([t("judge.cm.not_grounded"), t("judge.cm.grounded")])
+    ax.set_yticks([0.5, 1.5])
+    ax.set_yticklabels([t("judge.cm.not_grounded"), t("judge.cm.grounded")])
+    ax.xaxis.set_label_position("top")
+    ax.xaxis.tick_top()
+    ax.set_xlabel(t("judge.cm.pred"))
+    ax.set_ylabel(t("judge.cm.true"))
+    ax.grid(False)
+    for side in ax.spines.values():
+        side.set_visible(False)
+    ax.tick_params(length=0)
+    ax.set_title(t("judge.cm.title"), pad=34)
+    fig.tight_layout()
+    return fig
+
+
+def plot_gate_flip(threshold=0.85, n=11, ms=(11, 10, 9)):
+    from agent_evals.metrics import gate_flip_probability
+
+    eps = [i / 200 for i in range(0, 41)]  # 0 to 20 %
+    fig, ax = plt.subplots(figsize=(7.5, 3.8))
+    for color, m in zip(SERIES, ms, strict=False):
+        ys = [gate_flip_probability(n, m, e, threshold) for e in eps]
+        label = t("judge.flip.series", m=m, rate=f"{m / n:.2f}")
+        ax.plot([e * 100 for e in eps], ys, color=color, label=label)
+    ax.axvline(5, color=INK_2, lw=1, ls=":")
+    ax.set_xlabel(t("judge.flip.x") + " (%)")
+    ax.set_ylabel(t("judge.flip.y"))
+    ax.set_ylim(0, 0.55)
+    ax.legend(loc="lower right", fontsize=9)
+    ax.set_title(t("judge.flip.title"))
+    fig.tight_layout()
+    return fig
+
+
+def plot_wilson_lower_bound(threshold=0.85, here=11, observed=(1.0, 0.95)):
+    """Lower bound of the 95% Wilson interval as the number of cases grows."""
+    from agent_evals.metrics import wilson_interval
+
+    ns = [round(5 * 1.06**i) for i in range(80)]
+    ns = sorted(set(n for n in ns if n <= 500))
+    fig, ax = plt.subplots(figsize=(7.5, 3.8))
+    for color, p in zip(SERIES, observed, strict=False):
+        lows = [wilson_interval(p * n, n)[0] for n in ns]
+        ax.plot(ns, lows, color=color, label=t("judge.wilson.lower", p=f"{p:.0%}"))
+        crossing = next((n for n, lo in zip(ns, lows, strict=True) if lo >= threshold), None)
+        if crossing:
+            ax.scatter([crossing], [threshold], color=color, zorder=4, s=30)
+            ax.annotate(
+                f"n ≈ {crossing}",
+                (crossing, threshold),
+                textcoords="offset points",
+                xytext=(4, -14),
+                fontsize=8,
+                color=INK,
+            )
+    ax.axhline(threshold, color=INK_2, ls="--", lw=1)
+    ax.text(
+        ns[-1],
+        threshold + 0.01,
+        t("common.threshold", value=threshold),
+        ha="right",
+        va="bottom",
+        color=INK_2,
+        fontsize=9,
+    )
+    lo_here = wilson_interval(here, here)[0]
+    ax.scatter([here], [lo_here], color=CRITICAL, zorder=5, marker="X", s=60)
+    ax.annotate(
+        f"{t('judge.wilson.here')}: {lo_here:.2f}",
+        (here, lo_here),
+        textcoords="offset points",
+        xytext=(8, -12),
+        fontsize=8,
+        color=CRITICAL,
+    )
+    ax.set_xscale("log")
+    ticks = [5, 11, 20, 50, 100, 200, 500]
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([str(n) for n in ticks])
+    ax.set_xlabel(t("judge.wilson.x"))
+    ax.set_ylabel(t("judge.wilson.y"))
+    ax.set_ylim(0.5, 1.0)
+    ax.legend(loc="lower right", fontsize=9)
+    ax.set_title(t("judge.wilson.title"))
+    fig.tight_layout()
+    return fig
+
+
+def plot_stability(report):
+    """Dot grid: one column per item, one row per run; filled = grounded, cross = not."""
+    items = report.items
+    fig, ax = plt.subplots(figsize=(10, 1.2 + 0.45 * report.n_runs))
+    for x, item in enumerate(items):
+        for r, s in enumerate(item.scores):
+            ax.scatter(
+                [x],
+                [r],
+                marker="o" if s else "X",
+                s=70,
+                color=GOOD if s == item.expected else CRITICAL,
+            )
+    ax.set_yticks(range(report.n_runs))
+    ax.set_yticklabels([t("judge.stab.run", i=i + 1) for i in range(report.n_runs)])
+    ax.set_xticks(range(len(items)))
+    ax.set_xticklabels(
+        [i.item_id.replace(":answer", "").replace(":degraded", "*") for i in items],
+        rotation=90,
+        fontsize=7,
+    )
+    ax.set_ylim(report.n_runs - 0.5, -0.5)
+    ax.set_title(t("judge.stab.title", runs=report.n_runs))
+    fig.tight_layout()
+    return fig

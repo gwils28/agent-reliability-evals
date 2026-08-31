@@ -129,6 +129,61 @@ LABELS: dict[str, dict[str, str]] = {
     "golden.col.degraded_answer": {"fr": "Réponse dégradée", "en": "Degraded answer"},
     "common.yes": {"fr": "oui", "en": "yes"},
     "common.no": {"fr": "non", "en": "no"},
+    # --- judge reliability ---------------------------------------------------
+    "judge.cm.title": {"fr": "Juge contre label humain", "en": "Judge vs human label"},
+    "judge.cm.true": {"fr": "label humain", "en": "human label"},
+    "judge.cm.pred": {"fr": "verdict du juge", "en": "judge verdict"},
+    "judge.cm.grounded": {"fr": "fondée", "en": "grounded"},
+    "judge.cm.not_grounded": {"fr": "non fondée", "en": "not grounded"},
+    "judge.cm.tp": {"fr": "hallucination détectée", "en": "hallucination caught"},
+    "judge.cm.fn": {"fr": "hallucination ratée", "en": "hallucination missed"},
+    "judge.cm.fp": {"fr": "fausse alerte", "en": "false alarm"},
+    "judge.cm.tn": {"fr": "réponse validée", "en": "answer passed"},
+    "judge.flip.title": {
+        "fr": "Un juge bruité fait osciller le gate près du seuil",
+        "en": "A noisy judge makes the gate flip-flop near the threshold",
+    },
+    "judge.flip.x": {
+        "fr": "taux d'inversion de chaque verdict par le juge",
+        "en": "per-verdict flip rate of the judge",
+    },
+    "judge.flip.y": {
+        "fr": "P(deux runs du gate divergent)",
+        "en": "P(two gate runs disagree)",
+    },
+    "judge.flip.series": {
+        "fr": "{m}/11 réponses réellement fidèles ({rate})",
+        "en": "{m}/11 truly faithful answers ({rate})",
+    },
+    "judge.wilson.title": {
+        "fr": "Combien de cas pour prouver une fidélité ≥ 0,85 ?",
+        "en": "How many cases to prove faithfulness ≥ 0.85?",
+    },
+    "judge.wilson.x": {"fr": "nombre de cas évalués", "en": "number of evaluated cases"},
+    "judge.wilson.y": {"fr": "fidélité", "en": "faithfulness"},
+    "judge.wilson.lower": {
+        "fr": "borne basse à 95 % si {p} des cas passent",
+        "en": "95% lower bound if {p} of cases pass",
+    },
+    "judge.wilson.here": {
+        "fr": "ce golden set (11 positifs)",
+        "en": "this golden set (11 positives)",
+    },
+    "judge.stab.title": {
+        "fr": "Verdicts sur {runs} runs live, par item",
+        "en": "Verdicts over {runs} live runs, per item",
+    },
+    "judge.stab.run": {"fr": "run {i}", "en": "run {i}"},
+    "judge.kpi.recall": {
+        "fr": "rappel (hallucinations détectées)",
+        "en": "recall (hallucinations caught)",
+    },
+    "judge.kpi.precision": {
+        "fr": "précision (alertes justifiées)",
+        "en": "precision (justified flags)",
+    },
+    "judge.kpi.kappa": {"fr": "kappa de Cohen", "en": "Cohen's kappa"},
+    "judge.kpi.n": {"fr": "items évalués", "en": "items evaluated"},
 }
 
 
