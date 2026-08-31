@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from agent_evals.metrics import wilson_interval
+
 
 @dataclass(frozen=True)
 class TrafficConfig:
@@ -165,3 +167,74 @@ def compute_signals(days: list[DayTraffic], cfg: TrafficConfig | None = None) ->
         s.disagreements.append(int(np.sum(smp & (d.faithful != d.cited))))
         s.new_topic_share.append(float(d.new_topic.mean()))
     return s
+
+
+# --- alerting -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RollingFaithfulness:
+    day: list[int]
+    rate: list[float]
+    low: list[float]
+    high: list[float]
+
+
+def rolling_faithfulness(days: list[DayTraffic], window: int = 7) -> RollingFaithfulness:
+    """Faithfulness over a sliding window of sampled traces, with a 95% Wilson interval."""
+    out = RollingFaithfulness([], [], [], [])
+    for i in range(len(days)):
+        chunk = days[max(0, i - window + 1) : i + 1]
+        k = int(sum(d.faithful[d.sampled].sum() for d in chunk))
+        n = int(sum(d.sampled.sum() for d in chunk))
+        lo, hi = wilson_interval(k, n)
+        out.day.append(days[i].day)
+        out.rate.append(k / n)
+        out.low.append(lo)
+        out.high.append(hi)
+    return out
+
+
+@dataclass(frozen=True)
+class Alert:
+    day: int
+    signal: str
+    level: str  # "warning" | "critical"
+    value: float
+
+
+def detect_alerts(
+    signals: DailySignals,
+    rolling: RollingFaithfulness,
+    threshold: float = 0.85,
+    psi_warning: float = 0.1,
+    psi_critical: float = 0.25,
+    ood_warning: float = 0.05,
+    guardrail_warning: float = 0.06,
+) -> list[Alert]:
+    """First alert per signal and level.
+
+    Faithfulness: *warning* when the rolling estimate falls under the threshold,
+    *critical* when even the upper bound of its interval does (statistically below).
+    """
+    rules = {
+        ("faithfulness", "warning"): lambda i: rolling.rate[i] < threshold,
+        ("faithfulness", "critical"): lambda i: rolling.high[i] < threshold,
+        ("reranker_psi", "warning"): lambda i: signals.reranker_psi[i] > psi_warning,
+        ("reranker_psi", "critical"): lambda i: signals.reranker_psi[i] > psi_critical,
+        ("ood_rate", "warning"): lambda i: signals.ood_rate[i] > ood_warning,
+        ("guardrail_rate", "warning"): lambda i: signals.guardrail_rate[i] > guardrail_warning,
+    }
+    values = {
+        "faithfulness": rolling.rate,
+        "reranker_psi": signals.reranker_psi,
+        "ood_rate": signals.ood_rate,
+        "guardrail_rate": signals.guardrail_rate,
+    }
+    alerts = []
+    for (name, level), rule in rules.items():
+        for i in range(len(signals.day)):
+            if rule(i):
+                alerts.append(Alert(signals.day[i], name, level, values[name][i]))
+                break
+    return sorted(alerts, key=lambda a: (a.day, a.signal))
