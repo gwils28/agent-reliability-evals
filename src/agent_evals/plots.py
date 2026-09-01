@@ -524,3 +524,201 @@ def plot_stability(report):
     ax.set_title(t("judge.stab.title", runs=report.n_runs))
     fig.tight_layout()
     return fig
+
+
+# --- monitoring ----------------------------------------------------------------------
+
+
+def _mark_shift(ax, shift_day, label=False):
+    ax.axvline(shift_day, color=INK_2, lw=1, ls=":")
+    if label:
+        ax.text(
+            shift_day + 0.4,
+            0.95,
+            t("mon.shift"),
+            transform=ax.get_xaxis_transform(),
+            fontsize=8,
+            color=INK_2,
+            va="top",
+        )
+
+
+def plot_monitoring_dashboard(signals, rolling, alerts, shift_day, threshold=0.85):
+    """Four stacked panels sharing the day axis, one signal each, with first alerts marked."""
+    days = signals.day
+    first = {}
+    for a in alerts:
+        first.setdefault((a.signal, a.level), a.day)
+    fig, axes = plt.subplots(4, 1, figsize=(10, 9), sharex=True)
+    ax_ood, ax_psi, ax_faith, ax_guard = axes
+
+    ax_ood.plot(days, signals.ood_rate, color=SERIES[0])
+    ax_ood.set_ylabel(t("mon.ood"), fontsize=9)
+    ax_ood.yaxis.set_major_formatter(matplotlib_percent())
+
+    ax_psi.plot(days, signals.reranker_psi, color=SERIES[0])
+    for level, style in ((0.1, ":"), (0.25, "--")):
+        ax_psi.axhline(level, color=INK_2, lw=1, ls=style)
+    ax_psi.text(days[0], 0.105, t("mon.psi_moderate"), fontsize=8, color=INK_2, va="bottom")
+    ax_psi.text(days[0], 0.255, t("mon.psi_major"), fontsize=8, color=INK_2, va="bottom")
+    ax_psi.set_ylabel(t("mon.psi"), fontsize=9)
+
+    ax_faith.fill_between(
+        days,
+        rolling.low,
+        rolling.high,
+        color=SERIES[0],
+        alpha=0.15,
+        lw=0,
+        label=t("mon.faith_band"),
+    )
+    ax_faith.plot(days, rolling.rate, color=SERIES[0], label=t("mon.faith"))
+    ax_faith.axhline(threshold, color=INK_2, lw=1, ls="--")
+    ax_faith.text(
+        days[0],
+        threshold - 0.005,
+        t("common.threshold", value=threshold),
+        fontsize=8,
+        color=INK_2,
+        va="top",
+    )
+    ax_faith.set_ylabel(t("mon.faith"), fontsize=9)
+    ax_faith.legend(loc="lower left", fontsize=8)
+
+    ax_guard.plot(days, signals.guardrail_rate, color=SERIES[0])
+    ax_guard.set_ylabel(t("mon.guard"), fontsize=9)
+    ax_guard.yaxis.set_major_formatter(matplotlib_percent())
+    ax_guard.set_xlabel(t("mon.timeline.x"))
+
+    panels = {
+        "ood_rate": ax_ood,
+        "reranker_psi": ax_psi,
+        "faithfulness": ax_faith,
+        "guardrail_rate": ax_guard,
+    }
+    for i, ax in enumerate(axes):
+        _mark_shift(ax, shift_day, label=i == 0)
+    for (signal, level), day in first.items():
+        color = CRITICAL if level == "critical" else WARNING
+        panels[signal].axvline(day, color=color, lw=1.5)
+        panels[signal].text(
+            day + 0.3,
+            0.05 if level == "warning" else 0.2,
+            t("mon.alert_tag", level=t(f"mon.level.{level}"), day=day),
+            transform=panels[signal].get_xaxis_transform(),
+            fontsize=8,
+            color=INK,
+            fontweight="bold",
+        )
+    axes[0].set_title(t("mon.dash.title"))
+    fig.tight_layout()
+    return fig
+
+
+def matplotlib_percent():
+    from matplotlib.ticker import PercentFormatter
+
+    return PercentFormatter(xmax=1, decimals=0)
+
+
+def plot_alert_timeline(alerts, shift_day, n_days):
+    """One row per signal: first warning (triangle) and first critical (cross), with lag."""
+    order = ["ood_rate", "reranker_psi", "guardrail_rate", "faithfulness"]
+    fig, ax = plt.subplots(figsize=(9, 3.2))
+    for row, signal in enumerate(order):
+        ax.plot(
+            [shift_day, n_days - 1], [row, row], color=GRID, lw=6, solid_capstyle="butt", zorder=1
+        )
+        for a in alerts:
+            if a.signal != signal:
+                continue
+            critical = a.level == "critical"
+            ax.scatter(
+                [a.day],
+                [row],
+                marker="X" if critical else "^",
+                s=110 if critical else 90,
+                color=CRITICAL if critical else WARNING,
+                zorder=3,
+                edgecolor=INK,
+                lw=0.5,
+            )
+            ax.annotate(
+                t("mon.lag", n=a.day - shift_day),
+                (a.day, row),
+                textcoords="offset points",
+                xytext=(0, -17) if critical else (0, 9),
+                ha="center",
+                fontsize=8,
+                color=INK,
+            )
+    ax.axvline(shift_day, color=INK_2, ls=":", lw=1)
+    ax.text(shift_day - 0.3, len(order) - 0.45, t("mon.shift"), ha="right", fontsize=8, color=INK_2)
+    ax.set_yticks(range(len(order)))
+    ax.set_yticklabels([t(f"mon.signal.{s}") for s in order])
+    ax.set_ylim(-0.6, len(order) - 0.2)
+    ax.set_xlim(shift_day - 12, n_days)
+    ax.set_xlabel(t("mon.timeline.x"))
+    ax.grid(axis="y", visible=False)
+    ax.legend(
+        handles=[
+            plt.Line2D(
+                [],
+                [],
+                marker="^",
+                ls="",
+                color=WARNING,
+                markeredgecolor=INK,
+                ms=9,
+                label=t("mon.level.warning"),
+            ),
+            plt.Line2D(
+                [],
+                [],
+                marker="X",
+                ls="",
+                color=CRITICAL,
+                markeredgecolor=INK,
+                ms=9,
+                label=t("mon.level.critical"),
+            ),
+        ],
+        loc="lower left",
+        fontsize=8,
+    )
+    ax.set_title(t("mon.timeline.title"))
+    fig.tight_layout()
+    return fig
+
+
+def plot_annotation_queue(queue, n_days, shift_day):
+    """Stacked daily queue size by priority."""
+    import numpy as np
+
+    counts = np.zeros((3, n_days))
+    for q in queue:
+        counts[q.priority, q.day] += 1
+    fig, ax = plt.subplots(figsize=(9, 3.2))
+    bottom = np.zeros(n_days)
+    for p in range(3):
+        ax.bar(
+            range(n_days),
+            counts[p],
+            bottom=bottom,
+            color=SERIES[p],
+            width=0.85,
+            label=t(f"mon.queue.p{p}"),
+            zorder=3,
+            edgecolor="white",
+            linewidth=0.5,
+        )
+        bottom += counts[p]
+    _mark_shift(ax, shift_day)
+    ax.set_ylim(0, bottom.max() * 1.15)
+    ax.set_xlabel(t("mon.timeline.x"))
+    ax.set_ylabel(t("mon.queue.y"))
+    ax.grid(axis="x", visible=False)
+    ax.legend(loc="upper left", fontsize=8)
+    ax.set_title(t("mon.queue.title"))
+    fig.tight_layout()
+    return fig

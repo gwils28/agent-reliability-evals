@@ -184,6 +184,46 @@ LABELS: dict[str, dict[str, str]] = {
     },
     "judge.kpi.kappa": {"fr": "kappa de Cohen", "en": "Cohen's kappa"},
     "judge.kpi.n": {"fr": "items évalués", "en": "items evaluated"},
+    # --- monitoring ----------------------------------------------------------
+    "mon.dash.title": {
+        "fr": "Tableau de bord sans vérité terrain (trafic simulé)",
+        "en": "Monitoring without ground truth (simulated traffic)",
+    },
+    "mon.shift": {
+        "fr": "arrivée du nouveau sujet (vérité de simulation)",
+        "en": "new topic arrives (simulation truth)",
+    },
+    "mon.ood": {"fr": "entrées hors distribution", "en": "out-of-distribution inputs"},
+    "mon.psi": {"fr": "PSI du score reranker", "en": "reranker score PSI"},
+    "mon.faith": {"fr": "fidélité glissante 7 j", "en": "7-day rolling faithfulness"},
+    "mon.faith_band": {"fr": "intervalle de Wilson 95 %", "en": "95% Wilson interval"},
+    "mon.guard": {"fr": "déclenchement des garde-fous", "en": "guardrail trigger rate"},
+    "mon.psi_moderate": {"fr": "0,1 : dérive modérée", "en": "0.1: moderate shift"},
+    "mon.psi_major": {"fr": "0,25 : dérive majeure", "en": "0.25: major shift"},
+    "mon.timeline.title": {
+        "fr": "Les signaux amont alertent avant la fidélité",
+        "en": "Upstream signals fire before faithfulness does",
+    },
+    "mon.timeline.x": {"fr": "jour de trafic", "en": "traffic day"},
+    "mon.level.warning": {"fr": "warning", "en": "warning"},
+    "mon.level.critical": {"fr": "critique", "en": "critical"},
+    "mon.alert_tag": {"fr": "⚠ {level} J{day}", "en": "⚠ {level} D{day}"},
+    "mon.lag": {"fr": "+{n} j", "en": "+{n} d"},
+    "mon.signal.faithfulness": {
+        "fr": "fidélité (juge en ligne)",
+        "en": "faithfulness (online judge)",
+    },
+    "mon.signal.reranker_psi": {"fr": "PSI reranker", "en": "reranker PSI"},
+    "mon.signal.ood_rate": {"fr": "entrées hors distribution", "en": "out-of-distribution inputs"},
+    "mon.signal.guardrail_rate": {"fr": "garde-fous", "en": "guardrails"},
+    "mon.queue.title": {
+        "fr": "File d'annotation : ce que les humains relisent chaque jour",
+        "en": "Annotation queue: what humans review every day",
+    },
+    "mon.queue.y": {"fr": "traces en file", "en": "queued traces"},
+    "mon.queue.p0": {"fr": "juge = 0 mais cité", "en": "judge = 0 but cited"},
+    "mon.queue.p1": {"fr": "juge = 1 mais non cité", "en": "judge = 1 but uncited"},
+    "mon.queue.p2": {"fr": "juge = 0, retrieval faible", "en": "judge = 0, weak retrieval"},
 }
 
 
