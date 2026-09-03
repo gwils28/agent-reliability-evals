@@ -295,3 +295,34 @@ def trace_to_golden_candidate(trace: dict, case_id: str) -> dict:
             f"{trace.get('judge_reasoning', '')}"
         ).strip(),
     }
+
+
+# --- sampling trade-off ------------------------------------------------------------------
+
+
+def detection_lag(
+    sample_rate: float,
+    seeds: range = range(10),
+    threshold: float = 0.85,
+    window: int = 7,
+    base: TrafficConfig | None = None,
+) -> dict[str, float]:
+    """Mean days from the topic shift to the first faithfulness warning and critical alert.
+
+    A run that never raises the alert counts as the full remaining horizon (a lower bound
+    on the true lag). Also returns the share of runs with a false warning before the shift.
+    """
+    base = base or TrafficConfig()
+    lags = {"warning": [], "critical": [], "false_warning": []}
+    for seed in seeds:
+        cfg = TrafficConfig(**{**base.__dict__, "sample_rate": sample_rate, "seed": seed})
+        rolling = rolling_faithfulness(simulate_traffic(cfg), window=window)
+        horizon = cfg.days - cfg.shift_day
+        after = range(cfg.shift_day, cfg.days)
+        warn = next((d for d in after if rolling.rate[d] < threshold), None)
+        crit = next((d for d in after if rolling.high[d] < threshold), None)
+        lags["warning"].append(horizon if warn is None else warn - cfg.shift_day)
+        lags["critical"].append(horizon if crit is None else crit - cfg.shift_day)
+        early = range(window, cfg.shift_day)
+        lags["false_warning"].append(any(rolling.rate[d] < threshold for d in early))
+    return {k: float(np.mean(v)) for k, v in lags.items()}

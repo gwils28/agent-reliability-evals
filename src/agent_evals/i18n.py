@@ -216,6 +216,22 @@ LABELS: dict[str, dict[str, str]] = {
     "mon.signal.reranker_psi": {"fr": "PSI reranker", "en": "reranker PSI"},
     "mon.signal.ood_rate": {"fr": "entrées hors distribution", "en": "out-of-distribution inputs"},
     "mon.signal.guardrail_rate": {"fr": "garde-fous", "en": "guardrails"},
+    "mon.sampling.title": {
+        "fr": "Échantillonner plus avance l'alerte critique, pas le warning",
+        "en": "Sampling more brings the critical alert forward, not the warning",
+    },
+    "mon.sampling.x": {
+        "fr": "part du trafic envoyée au juge en ligne",
+        "en": "share of traffic sent to the online judge",
+    },
+    "mon.sampling.y": {
+        "fr": "jours après le changement",
+        "en": "days after the shift",
+    },
+    "mon.sampling.false": {
+        "fr": "runs avec fausse alerte avant le changement : {share}",
+        "en": "runs with a false warning before the shift: {share}",
+    },
     "mon.queue.title": {
         "fr": "File d'annotation : ce que les humains relisent chaque jour",
         "en": "Annotation queue: what humans review every day",
