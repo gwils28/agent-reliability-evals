@@ -1,0 +1,285 @@
+---
+title: "Surveillance de dérive en production"
+subtitle: "Détecter qu'un agent RAG se dégrade, en continu, sans labels de vérité terrain"
+---
+
+```{python}
+#| include: false
+from agent_evals.i18n import set_lang
+from agent_evals import plots
+from agent_evals.monitoring import (
+    TrafficConfig, simulate_traffic, compute_signals, rolling_faithfulness, detect_alerts,
+    annotation_queue, detection_lag, trace_to_golden_candidate,
+)
+set_lang("fr")
+cfg = TrafficConfig()
+days = simulate_traffic(cfg)
+signals = compute_signals(days, cfg)
+rolling = rolling_faithfulness(days)
+alerts = detect_alerts(signals, rolling)
+first = {}
+for a in alerts:
+    first.setdefault((a.signal, a.level), a.day)
+```
+
+::: {.tldr}
+**En bref.** En production, personne ne labellise les réponses : le golden set ne voit plus rien.
+On surveille donc des signaux **qui ne demandent pas de vérité terrain** : des juges *sans
+référence* sur un échantillon de traces (fidélité, pertinence), des signaux de **retrieval**, la
+**dérive des entrées**, les **garde-fous** et le désaccord entre le juge et une heuristique. Sur un
+trafic simulé où un nouveau sujet apparaît, les signaux amont alertent **en 0 à 2 jours**, la
+fidélité en 6 jours, et la certitude statistique arrive après 16 jours. Chaque échec réel devient un
+nouveau cas du golden set.
+:::
+
+## La question d'architecture
+
+> Comment détecter la dérive de qualité d'un agent RAG en production, en continu, sans labels de
+> vérité terrain ?
+
+Le golden set répond à « l'agent fait-il toujours bien ce qu'il faisait bien ? ». Il ne dit rien des
+questions **nouvelles** que posent les utilisateurs, et c'est souvent de là que vient la dérive : le
+modèle n'a pas changé, les questions si. Il faut donc des signaux calculables sur le trafic réel,
+sans annotation préalable.
+
+```{mermaid}
+%%| fig-cap: "Architecture de surveillance sans vérité terrain. En bleu, ce qui tourne en continu ; en orange, la boucle humaine ; en vert, le retour vers l'évaluation offline."
+flowchart LR
+  U[Utilisateurs] --> AG[Agent RAG]
+  AG --> TR[(Traces<br/>question, passages,<br/>scores, réponse,<br/>appels d'outils)]
+  TR --> IN["Dérive des entrées<br/>embeddings vs calibration"]
+  TR --> RT["Signaux retrieval<br/>score reranker, PSI,<br/>taux sans document"]
+  TR --> GR["Garde-fous<br/>refus, hors sujet,<br/>escalades, latence"]
+  TR --> SMP{{"Échantillon<br/>x % des traces"}}
+  SMP --> JF["Juge fidélité<br/>réponse ⊂ contexte"]
+  SMP --> JR["Juge pertinence<br/>réponse ⊂ question"]
+  IN & RT & GR & JF & JR --> AL{Règles<br/>d'alerte}
+  JF --> DIS{"Juge ≠<br/>heuristique ?"}
+  DIS -->|oui| Q[File<br/>d'annotation]
+  AL -->|alerte| ONC[Astreinte]
+  Q --> LBL[Label humain]
+  LBL --> GS[(Golden set)]
+  GS --> CI[Gate CI<br/>release suivante]
+  classDef online fill:#e8f1fc,stroke:#257de0
+  classDef human fill:#fdeee6,stroke:#f47230
+  classDef offline fill:#e6f7f2,stroke:#00b894
+  class IN,RT,GR,SMP,JF,JR,AL online
+  class DIS,Q,LBL,ONC human
+  class GS,CI offline
+```
+
+## Les signaux disponibles sans labels
+
+| Famille | Signal | Ce qu'il détecte | Coût |
+|---|---|---|---|
+| Juges sans référence | **Fidélité** : la réponse est-elle contenue dans le contexte récupéré ? | Hallucinations, extrapolations | Un appel LLM par trace échantillonnée |
+| Juges sans référence | **Pertinence** : la réponse traite-t-elle la question ? | Réponses à côté, refus abusifs | Un appel LLM par trace échantillonnée |
+| Retrieval | Score maximal du reranker, part des requêtes sans passage au-dessus du seuil, **PSI** de la distribution des scores | Trou de couverture de la base documentaire | Nul (déjà calculé) |
+| Entrées | Distance des embeddings de requêtes à une fenêtre de calibration, **taux hors distribution** | Changement de population de questions | Faible (embeddings déjà calculés) |
+| Garde-fous | Taux de refus, de hors-sujet, de PII, d'escalade humaine ; latence et longueur anormales | Comportements de repli, boucles | Nul |
+| Méta | Désaccord **juge contre heuristique** (ici : citation) | Dérive du juge lui-même, cas ambigus | Nul |
+
+Fidélité et pertinence sont les deux seules dimensions de qualité de la réponse **mesurables sans
+référence** : elles comparent la réponse à des objets présents dans la trace (le contexte, la
+question). L'exactitude factuelle, elle, exige une vérité terrain : elle reste du ressort du golden
+set.
+
+## Une simulation pour raisonner
+
+Pour montrer comment ces signaux se comportent, le module `monitoring.py` génère un trafic
+**synthétique** : 60 jours, 2 000 requêtes par jour, 5 % des traces envoyées au juge en ligne.
+Jusqu'au jour 37, les questions viennent de quatre sujets bien couverts par la base documentaire. À
+partir du jour 38, un nouveau sujet (pensez : un lancement de produit) monte en 5 jours jusqu'à 40 %
+du trafic, et la base le couvre mal.
+
+| Paramètre | Valeur | Effet simulé |
+|---|---|---|
+| Sujets connus | score reranker ~ Beta(8, 2), moyenne 0,8 | Retrieval solide |
+| Nouveau sujet | score reranker ~ Beta(3, 5), moyenne 0,375 | La plupart des requêtes sans passage pertinent |
+| Fidélité si retrieval faible | 60 % (contre 95 %) | Le modèle comble le vide en inventant |
+| Garde-fous | 3 % de base, +12 points si retrieval faible | Plus de refus et de hors-sujet |
+| Fenêtre de calibration | 14 premiers jours | Référence des distributions |
+
+Le moniteur ne voit **jamais** la variable « nouveau sujet » : il ne voit que ce qu'une vraie
+plateforme verrait.
+
+## Le tableau de bord
+
+```{python}
+#| label: fig-dashboard
+#| fig-cap: "Quatre signaux sans vérité terrain sur 60 jours de trafic simulé. Les traits verticaux marquent la première alerte de chaque signal (jaune : warning, rouge : critique)."
+plots.plot_monitoring_dashboard(signals, rolling, alerts, cfg.shift_day);
+```
+
+```{python}
+#| label: fig-timeline
+#| fig-cap: "Délai de la première alerte de chaque signal après l'arrivée du nouveau sujet."
+plots.plot_alert_timeline(alerts, cfg.shift_day, cfg.days);
+```
+
+```{python}
+#| echo: false
+#| output: asis
+lag = lambda key: first[key] - cfg.shift_day
+print(f"Les signaux **amont** alertent les premiers : entrées hors distribution à "
+      f"+{lag(('ood_rate', 'warning'))} jour, PSI du reranker en warning à "
+      f"+{lag(('reranker_psi', 'warning'))} et en critique à +{lag(('reranker_psi', 'critical'))}. "
+      f"La fidélité mesurée par le juge ne passe sous le seuil qu'à "
+      f"+{lag(('faithfulness', 'warning'))} jours, et il faut attendre "
+      f"+{lag(('faithfulness', 'critical'))} jours pour que la baisse soit **statistiquement** "
+      "établie (borne haute de l'intervalle sous le seuil).")
+```
+
+C'est l'enseignement principal : **la qualité est un indicateur retardé**. Les signaux d'entrée et de
+retrieval sont des indicateurs avancés, gratuits et sans bruit d'échantillonnage. Ils ne prouvent
+pas une baisse de qualité, mais ils disent *où regarder* avant que les utilisateurs ne s'en
+aperçoivent.
+
+## Les règles d'alerte
+
+| Signal | Warning | Critique |
+|---|---|---|
+| Fidélité glissante (7 jours) | estimation < 0,85 | borne **haute** de l'intervalle de Wilson à 95 % < 0,85 |
+| PSI du score reranker | > 0,1 (dérive modérée) | > 0,25 (dérive majeure) |
+| Entrées hors distribution | > 5 % des requêtes au-delà du 99^e^ percentile de calibration | |
+| Garde-fous | > 6 % de déclenchements | |
+
+Deux principes derrière ces règles :
+
+- **Un warning sur une estimation, un critique sur une preuve.** Avec quelques centaines de traces
+  jugées par semaine, une baisse de 2 points peut être du bruit. Le niveau critique exige que
+  l'intervalle de confiance entier soit passé sous le seuil.
+- **Les seuils du PSI** (0,1 et 0,25) sont des conventions d'usage issues du suivi de modèles de
+  scoring, pas des lois : à recalibrer sur l'historique de chaque système.
+
+## Combien échantillonner ?
+
+Le juge en ligne coûte un appel par trace jugée. Plus on échantillonne, plus l'estimation de
+fidélité est précise. Mais que gagne-t-on vraiment ?
+
+```{python}
+#| label: fig-sampling
+#| fig-cap: "Délai moyen de détection sur 10 simulations par taux d'échantillonnage. Le warning dépend surtout de la fenêtre de 7 jours et de la vitesse de la dérive ; l'échantillonnage accélère la preuve statistique."
+results = {r: detection_lag(r) for r in (0.01, 0.02, 0.05, 0.1, 0.2)}
+plots.plot_detection_lag(results);
+```
+
+```{python}
+#| echo: false
+#| output: asis
+in_tok, out_tok, price_in, price_out = 700, 300, 4.0, 20.0
+per_call = in_tok / 1e6 * price_in + out_tok / 1e6 * price_out
+rows = []
+for r in (0.01, 0.02, 0.05, 0.1, 0.2):
+    calls = cfg.daily_requests * r
+    rows.append(f"| {r:.0%} | {calls:.0f} | {calls * per_call * 30:.2f} $ | "
+                f"{results[r]['warning']:.1f} j | {results[r]['critical']:.1f} j |")
+print("| Échantillon | Appels juge / jour | Coût juge / mois (estimé) | Warning | Critique |")
+print("|---|---|---|---|---|")
+print("\n".join(rows))
+print(f"\n*Estimation pour 2 000 requêtes par jour, avec des hypothèses explicites : {in_tok} "
+      f"tokens en entrée et {out_tok} en sortie par appel, au tarif public de Claude Opus 5.5 "
+      f"({price_in:.0f} $ / {price_out:.0f} $ par million de tokens, novembre 2026), soit environ "
+      f"{per_call * 1000:.1f} $ pour 1 000 appels. À recalculer avec les tokens réellement "
+      "mesurés.*")
+```
+
+Le résultat est contre-intuitif : passer de 1 % à 20 % ne fait pas gagner un jour sur le warning,
+qui est limité par la fenêtre glissante et par la vitesse à laquelle le nouveau sujet monte. Ce que
+l'on achète en échantillonnant plus, c'est la **certitude** (l'alerte critique) et la capacité à
+découper par segment (par sujet, par client) sans perdre la puissance statistique. Les signaux
+amont, eux, sont gratuits.
+
+## La boucle humaine
+
+Le juge en ligne dérive lui aussi. La parade : envoyer à un humain les traces où **le juge et une
+heuristique déterministe ne sont pas d'accord**, en commençant par les plus risquées.
+
+```{python}
+#| label: fig-queue
+#| fig-cap: "Taille quotidienne de la file d'annotation, plafonnée à 20 traces par jour, par priorité. Après l'arrivée du nouveau sujet, les cas « juge = 0 mais cité » (hallucinations d'apparence sérieuse) dominent."
+plots.plot_annotation_queue(annotation_queue(days), cfg.days, cfg.shift_day);
+```
+
+| Priorité | Cas | Pourquoi un humain |
+|---|---|---|
+| 0 | Le juge dit « non fondée », mais la réponse cite un passage | Hallucination d'apparence sérieuse, ou erreur du juge : dans les deux cas, il faut trancher |
+| 1 | Le juge dit « fondée », mais rien n'est cité | Réponse peut-être juste mais invérifiable pour l'utilisateur |
+| 2 | Le juge dit « non fondée » et le retrieval est faible | Probable trou de couverture : à remonter à l'équipe contenu |
+
+Le plafond quotidien est une contrainte réelle : la capacité d'annotation est limitée, la
+priorisation décide de ce qui est vu.
+
+## De la trace au cas d'évaluation
+
+Chaque trace annotée comme un échec devient un **nouveau cas du golden set**. La suite offline
+grossit à partir du réel, et la CI re-vérifie les releases suivantes contre ces cas.
+
+```{python}
+#| code-fold: show
+trace = {
+    "question": "Can I pay the launch offer annually?",
+    "passages": ["The launch offer is billed monthly during the first year."],
+    "answer": "Yes, the launch offer can be paid annually with a 20% discount [P1].",
+    "judge_score": 0,
+    "judge_reasoning": "P1 says monthly billing; annual payment and discount are unsupported.",
+}
+candidate = trace_to_golden_candidate(trace, case_id="prod-0042")
+candidate
+```
+
+Le label et la catégorie restent **vides** à dessein : l'avis du juge en ligne est conservé dans
+`notes` comme indice, jamais promu au rang de vérité terrain. C'est l'humain qui labellise, puis le
+cas rejoint `golden_set.jsonl` et passe la validation du schéma.
+
+```{mermaid}
+%%| fig-cap: "Le cycle de vie d'un échec de production."
+stateDiagram-v2
+  [*] --> Trace: requête utilisateur
+  Trace --> Échantillonnée: tirage x %
+  Échantillonnée --> EnFile: juge ≠ heuristique
+  EnFile --> Annotée: revue humaine
+  Annotée --> Candidat: échec confirmé
+  Candidat --> GoldenSet: label + catégorie
+  GoldenSet --> GateCI: release suivante
+  GateCI --> [*]
+```
+
+## Instrumenter un agent, pas seulement un service
+
+Les métriques d'APM classiques (latence, taux d'erreur HTTP) ne voient pas la plupart des échecs
+d'un agent. Une instrumentation adaptée enregistre, pour chaque trace :
+
+- les **appels d'outils** et leurs échecs (un outil qui renvoie une erreur que l'agent ignore) ;
+- la **troncature du contexte** (passages coupés pour tenir dans la fenêtre) ;
+- les **boucles** : même outil, mêmes arguments, plusieurs fois de suite. Le détecteur de décrochage
+  (MOP) du chapitre [Science de la fiabilité](reliability-science.qmd) en est une version formelle ;
+- les scores du retrieval et les identifiants des passages, pour pouvoir rejouer la trace.
+
+## Limites de cette démonstration
+
+- Le trafic est **simulé** : les ordres de grandeur dépendent entièrement des paramètres choisis.
+  L'intérêt est la mécanique (quel signal réagit quand, et pourquoi), pas les chiffres.
+- Le juge en ligne est supposé parfait dans la simulation : en réalité, son propre taux d'erreur
+  s'ajoute au bruit (voir [Fiabilité du juge](judge-reliability.qmd)).
+- Les seuils d'alerte sont fixés à la main ; en production, on les calibre sur l'historique pour
+  maîtriser le taux de fausses alertes.
+
+## À retenir
+
+- Sans labels, on mesure la fidélité et la pertinence sur un échantillon, et tout ce qui est gratuit
+  autour : retrieval, entrées, garde-fous.
+- La qualité est un indicateur retardé ; la dérive des entrées et du retrieval l'annonce.
+- Un warning sur une estimation, un critique sur une preuve statistique.
+- Toute trace en échec confirmée devient un cas d'évaluation offline.
+
+## Sources
+
+- Grace, M. et al. (2026). *Demystifying evals for AI agents*. Anthropic Engineering.
+  <https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents>
+- Moreira, V. (2026). *Agent Evaluation Readiness Checklist*. LangChain (items « online
+  evaluations », « trace-to-dataset feedback loop »).
+  <https://www.langchain.com/blog/agent-evaluation-readiness-checklist>
+- Yehudai, A. et al. (2025, rév. 2026). *Survey on Evaluation of LLM-based Agents*.
+  arXiv:2503.16416. <https://arxiv.org/abs/2503.16416>
+- Code : `src/agent_evals/monitoring.py`, `metrics.py`.
