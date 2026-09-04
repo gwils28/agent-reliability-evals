@@ -1,0 +1,278 @@
+---
+title: "Drift monitoring in production"
+subtitle: "Detecting that a RAG agent degrades, continuously, without ground-truth labels"
+---
+
+```{python}
+#| include: false
+from agent_evals.i18n import set_lang
+from agent_evals import plots
+from agent_evals.monitoring import (
+    TrafficConfig, simulate_traffic, compute_signals, rolling_faithfulness, detect_alerts,
+    annotation_queue, detection_lag, trace_to_golden_candidate,
+)
+set_lang("en")
+cfg = TrafficConfig()
+days = simulate_traffic(cfg)
+signals = compute_signals(days, cfg)
+rolling = rolling_faithfulness(days)
+alerts = detect_alerts(signals, rolling)
+first = {}
+for a in alerts:
+    first.setdefault((a.signal, a.level), a.day)
+```
+
+::: {.tldr}
+**TL;DR.** In production nobody labels answers: the golden set sees nothing anymore. So we monitor
+signals **that need no ground truth**: *reference-free* judges on a sample of traces (faithfulness,
+relevance), **retrieval** signals, **input drift**, **guardrails**, and the disagreement between the
+judge and a heuristic. On simulated traffic where a new topic appears, upstream signals fire
+**within 0 to 2 days**, faithfulness after 6 days, and statistical certainty arrives after 16 days.
+Every real failure becomes a new golden set case.
+:::
+
+## The architecture question
+
+> How do you detect quality drift of a RAG agent in production, continuously, without ground-truth
+> labels?
+
+The golden set answers "does the agent still do well what it used to do well?". It says nothing
+about the **new** questions users ask, and that is often where drift comes from: the model has not
+changed, the questions have. We therefore need signals computable on live traffic, without prior
+annotation.
+
+```{mermaid}
+%%| fig-cap: "Monitoring architecture without ground truth. Blue: what runs continuously; orange: the human loop; green: the way back to offline evaluation."
+flowchart LR
+  U[Users] --> AG[RAG agent]
+  AG --> TR[(Traces<br/>question, passages,<br/>scores, answer,<br/>tool calls)]
+  TR --> IN["Input drift<br/>embeddings vs calibration"]
+  TR --> RT["Retrieval signals<br/>reranker score, PSI,<br/>no-document rate"]
+  TR --> GR["Guardrails<br/>refusals, off-topic,<br/>escalations, latency"]
+  TR --> SMP{{"Sample<br/>x% of traces"}}
+  SMP --> JF["Faithfulness judge<br/>answer ⊂ context"]
+  SMP --> JR["Relevance judge<br/>answer ⊂ question"]
+  IN & RT & GR & JF & JR --> AL{Alert<br/>rules}
+  JF --> DIS{"Judge ≠<br/>heuristic?"}
+  DIS -->|yes| Q[Annotation<br/>queue]
+  AL -->|alert| ONC[On-call]
+  Q --> LBL[Human label]
+  LBL --> GS[(Golden set)]
+  GS --> CI[CI gate<br/>next release]
+  classDef online fill:#e8f1fc,stroke:#257de0
+  classDef human fill:#fdeee6,stroke:#f47230
+  classDef offline fill:#e6f7f2,stroke:#00b894
+  class IN,RT,GR,SMP,JF,JR,AL online
+  class DIS,Q,LBL,ONC human
+  class GS,CI offline
+```
+
+## Signals available without labels
+
+| Family | Signal | What it detects | Cost |
+|---|---|---|---|
+| Reference-free judges | **Faithfulness**: is the answer contained in the retrieved context? | Hallucinations, extrapolations | One LLM call per sampled trace |
+| Reference-free judges | **Relevance**: does the answer address the question? | Off-target answers, needless refusals | One LLM call per sampled trace |
+| Retrieval | Top reranker score, share of queries with no passage above threshold, **PSI** of the score distribution | Coverage gap in the knowledge base | None (already computed) |
+| Inputs | Distance of query embeddings to a calibration window, **out-of-distribution rate** | Change in the question population | Low (embeddings already computed) |
+| Guardrails | Refusal, off-topic, PII and human-escalation rates; abnormal latency and length | Fallback behaviours, loops | None |
+| Meta | **Judge vs heuristic** disagreement (here: citation) | Drift of the judge itself, ambiguous cases | None |
+
+Faithfulness and relevance are the only two answer-quality dimensions **measurable without a
+reference**: they compare the answer to objects present in the trace (the context, the question).
+Factual correctness requires ground truth: it stays the golden set's job.
+
+## A simulation to reason with
+
+To show how these signals behave, the `monitoring.py` module generates **synthetic** traffic:
+60 days, 2,000 requests per day, 5% of traces sent to the online judge. Until day 37, questions come
+from four topics well covered by the knowledge base. From day 38, a new topic (think: a product
+launch) ramps up over 5 days to 40% of traffic, and the knowledge base covers it poorly.
+
+| Parameter | Value | Simulated effect |
+|---|---|---|
+| Known topics | reranker score ~ Beta(8, 2), mean 0.8 | Solid retrieval |
+| New topic | reranker score ~ Beta(3, 5), mean 0.375 | Most queries without a relevant passage |
+| Faithfulness when retrieval is weak | 60% (vs 95%) | The model fills the gap by making things up |
+| Guardrails | 3% baseline, +12 points when retrieval is weak | More refusals and off-topic answers |
+| Calibration window | first 14 days | Reference distributions |
+
+The monitor **never** sees the "new topic" variable: it only sees what a real platform would see.
+
+## The dashboard
+
+```{python}
+#| label: fig-dashboard
+#| fig-cap: "Four ground-truth-free signals over 60 days of simulated traffic. Vertical lines mark each signal's first alert (yellow: warning, red: critical)."
+plots.plot_monitoring_dashboard(signals, rolling, alerts, cfg.shift_day);
+```
+
+```{python}
+#| label: fig-timeline
+#| fig-cap: "Delay of each signal's first alert after the new topic arrives."
+plots.plot_alert_timeline(alerts, cfg.shift_day, cfg.days);
+```
+
+```{python}
+#| echo: false
+#| output: asis
+lag = lambda key: first[key] - cfg.shift_day
+print(f"**Upstream** signals fire first: out-of-distribution inputs at "
+      f"+{lag(('ood_rate', 'warning'))} day, reranker PSI at warning level at "
+      f"+{lag(('reranker_psi', 'warning'))} and critical at +{lag(('reranker_psi', 'critical'))}. "
+      f"Faithfulness measured by the judge falls below the threshold only at "
+      f"+{lag(('faithfulness', 'warning'))} days, and it takes "
+      f"+{lag(('faithfulness', 'critical'))} days for the drop to be **statistically** "
+      "established (upper bound of the interval below the threshold).")
+```
+
+This is the main lesson: **quality is a lagging indicator**. Input and retrieval signals are leading
+indicators, free and without sampling noise. They do not prove a quality drop, but they tell you
+*where to look* before users notice.
+
+## Alert rules
+
+| Signal | Warning | Critical |
+|---|---|---|
+| Rolling faithfulness (7 days) | estimate < 0.85 | **upper** bound of the 95% Wilson interval < 0.85 |
+| Reranker score PSI | > 0.1 (moderate shift) | > 0.25 (major shift) |
+| Out-of-distribution inputs | > 5% of queries beyond the calibration 99th percentile | |
+| Guardrails | > 6% triggers | |
+
+Two principles behind these rules:
+
+- **A warning on an estimate, a critical on evidence.** With a few hundred judged traces per week, a
+  2-point drop can be noise. The critical level requires the whole confidence interval to be below
+  the threshold.
+- **PSI thresholds** (0.1 and 0.25) are conventions from scoring-model monitoring, not laws: they
+  must be recalibrated on each system's history.
+
+## How much to sample?
+
+The online judge costs one call per judged trace. The more we sample, the more precise the
+faithfulness estimate. But what do we really gain?
+
+```{python}
+#| label: fig-sampling
+#| fig-cap: "Mean detection delay over 10 simulations per sampling rate. The warning depends mostly on the 7-day window and on how fast the drift ramps up; sampling speeds up the statistical evidence."
+results = {r: detection_lag(r) for r in (0.01, 0.02, 0.05, 0.1, 0.2)}
+plots.plot_detection_lag(results);
+```
+
+```{python}
+#| echo: false
+#| output: asis
+in_tok, out_tok, price_in, price_out = 700, 300, 4.0, 20.0
+per_call = in_tok / 1e6 * price_in + out_tok / 1e6 * price_out
+rows = []
+for r in (0.01, 0.02, 0.05, 0.1, 0.2):
+    calls = cfg.daily_requests * r
+    rows.append(f"| {r:.0%} | {calls:.0f} | ${calls * per_call * 30:.2f} | "
+                f"{results[r]['warning']:.1f} d | {results[r]['critical']:.1f} d |")
+print("| Sample | Judge calls / day | Judge cost / month (estimate) | Warning | Critical |")
+print("|---|---|---|---|---|")
+print("\n".join(rows))
+print(f"\n*Estimate for 2,000 requests per day, with explicit assumptions: {in_tok} input and "
+      f"{out_tok} output tokens per call, at Claude Opus 5.5 public pricing "
+      f"(${price_in:.0f} / ${price_out:.0f} per million tokens, November 2026), i.e. about "
+      f"${per_call * 1000:.1f} per 1,000 calls. Recompute with the tokens you actually measure.*")
+```
+
+The result is counter-intuitive: going from 1% to 20% does not gain a single day on the warning,
+which is bounded by the rolling window and by how fast the new topic ramps up. What more sampling
+buys is **certainty** (the critical alert) and the ability to slice by segment (by topic, by
+customer) without losing statistical power. Upstream signals, meanwhile, are free.
+
+## The human loop
+
+The online judge drifts too. The countermeasure: send to a human the traces where **the judge and a
+deterministic heuristic disagree**, riskiest first.
+
+```{python}
+#| label: fig-queue
+#| fig-cap: "Daily annotation queue size, capped at 20 traces per day, by priority. After the new topic arrives, 'judge = 0 but cited' cases (serious-looking hallucinations) dominate."
+plots.plot_annotation_queue(annotation_queue(days), cfg.days, cfg.shift_day);
+```
+
+| Priority | Case | Why a human |
+|---|---|---|
+| 0 | The judge says "not grounded", but the answer cites a passage | Serious-looking hallucination, or a judge error: either way someone must decide |
+| 1 | The judge says "grounded", but nothing is cited | Possibly right but unverifiable for the user |
+| 2 | The judge says "not grounded" and retrieval is weak | Likely coverage gap: escalate to the content team |
+
+The daily cap is a real constraint: annotation capacity is limited, and prioritisation decides what
+gets seen.
+
+## From trace to eval case
+
+Every trace annotated as a failure becomes a **new golden set case**. The offline suite grows from
+reality, and CI re-checks the next releases against these cases.
+
+```{python}
+#| code-fold: show
+trace = {
+    "question": "Can I pay the launch offer annually?",
+    "passages": ["The launch offer is billed monthly during the first year."],
+    "answer": "Yes, the launch offer can be paid annually with a 20% discount [P1].",
+    "judge_score": 0,
+    "judge_reasoning": "P1 says monthly billing; annual payment and discount are unsupported.",
+}
+candidate = trace_to_golden_candidate(trace, case_id="prod-0042")
+candidate
+```
+
+The label and category stay **empty** on purpose: the online judge's opinion is kept in `notes` as a
+hint, never promoted to ground truth. A human labels it, then the case joins `golden_set.jsonl` and
+goes through schema validation.
+
+```{mermaid}
+%%| fig-cap: "The lifecycle of a production failure."
+stateDiagram-v2
+  [*] --> Trace: user request
+  Trace --> Sampled: x% draw
+  Sampled --> Queued: judge ≠ heuristic
+  Queued --> Annotated: human review
+  Annotated --> Candidate: failure confirmed
+  Candidate --> GoldenSet: label + category
+  GoldenSet --> CIGate: next release
+  CIGate --> [*]
+```
+
+## Instrument an agent, not just a service
+
+Classic APM metrics (latency, HTTP error rate) miss most agent failures. Suitable instrumentation
+records, for each trace:
+
+- **tool calls** and their failures (a tool returning an error the agent ignores);
+- **context truncation** (passages cut to fit the window);
+- **loops**: same tool, same arguments, several times in a row. The meltdown detector (MOP) of the
+  [Reliability science](reliability-science.qmd) chapter is a formal version of this;
+- retrieval scores and passage ids, so that the trace can be replayed.
+
+## Limits of this demonstration
+
+- The traffic is **simulated**: orders of magnitude depend entirely on the chosen parameters. The
+  value is the mechanics (which signal reacts when, and why), not the numbers.
+- The online judge is assumed perfect in the simulation: in reality its own error rate adds to the
+  noise (see [Judge reliability](judge-reliability.qmd)).
+- Alert thresholds are set by hand; in production they are calibrated on history to control the
+  false-alarm rate.
+
+## Key takeaways
+
+- Without labels, measure faithfulness and relevance on a sample, plus everything free around them:
+  retrieval, inputs, guardrails.
+- Quality is a lagging indicator; input and retrieval drift announce it.
+- A warning on an estimate, a critical on statistical evidence.
+- Every confirmed failing trace becomes an offline eval case.
+
+## Sources
+
+- Grace, M. et al. (2026). *Demystifying evals for AI agents*. Anthropic Engineering.
+  <https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents>
+- Moreira, V. (2026). *Agent Evaluation Readiness Checklist*. LangChain ("online evaluations",
+  "trace-to-dataset feedback loop" items).
+  <https://www.langchain.com/blog/agent-evaluation-readiness-checklist>
+- Yehudai, A. et al. (2025, rev. 2026). *Survey on Evaluation of LLM-based Agents*.
+  arXiv:2503.16416. <https://arxiv.org/abs/2503.16416>
+- Code: `src/agent_evals/monitoring.py`, `metrics.py`.
