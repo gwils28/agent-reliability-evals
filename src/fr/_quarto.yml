@@ -40,6 +40,9 @@ website:
       - section: "Production"
         contents:
           - production-monitoring.qmd
+      - section: "Référence"
+        contents:
+          - evaluation-taxonomy.qmd
   page-footer:
     left: "Wilson Goma, 2026. MIT License."
     right: "Quarto"
