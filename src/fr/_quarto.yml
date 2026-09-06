@@ -37,6 +37,9 @@ website:
           - golden-set.qmd
           - harness-lab.qmd
           - judge-reliability.qmd
+      - section: "Production"
+        contents:
+          - production-monitoring.qmd
   page-footer:
     left: "Wilson Goma, 2026. MIT License."
     right: "Quarto"

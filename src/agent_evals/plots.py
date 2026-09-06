@@ -722,3 +722,41 @@ def plot_annotation_queue(queue, n_days, shift_day):
     ax.set_title(t("mon.queue.title"))
     fig.tight_layout()
     return fig
+
+
+def plot_detection_lag(results):
+    """``results`` maps sample rate -> output of :func:`monitoring.detection_lag`."""
+    rates = sorted(results)
+    fig, ax = plt.subplots(figsize=(7.5, 3.8))
+    for key, color, marker in (("warning", WARNING, "^"), ("critical", CRITICAL, "X")):
+        ys = [results[r][key] for r in rates]
+        ax.plot(
+            [r * 100 for r in rates],
+            ys,
+            color=color,
+            marker=marker,
+            ms=8,
+            markeredgecolor=INK,
+            markeredgewidth=0.5,
+            label=t(f"mon.level.{key}"),
+        )
+        for r, y in zip(rates, ys, strict=True):
+            ax.annotate(
+                f"{y:.1f}",
+                (r * 100, y),
+                textcoords="offset points",
+                xytext=(0, 8),
+                ha="center",
+                fontsize=8,
+                color=INK,
+            )
+    ax.set_xscale("log")
+    ax.set_xticks([r * 100 for r in rates])
+    ax.set_xticklabels([f"{r:.0%}" for r in rates])
+    ax.set_xlabel(t("mon.sampling.x"))
+    ax.set_ylabel(t("mon.sampling.y"))
+    ax.set_ylim(0, max(results[r]["critical"] for r in rates) * 1.2)
+    ax.legend(loc="upper right", fontsize=9)
+    ax.set_title(t("mon.sampling.title"))
+    fig.tight_layout()
+    return fig
