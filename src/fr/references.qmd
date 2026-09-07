@@ -1,0 +1,49 @@
+---
+title: "Sources"
+subtitle: "Bibliographie commentée et statut de lecture de chaque source"
+---
+
+::: {.tldr}
+**En bref.** Toutes les affirmations sur des sources externes de ce site viennent des documents
+ci-dessous, lus pendant la rédaction. Une source qui n'a pas pu être lue est signalée comme telle et
+n'est pas résumée.
+:::
+
+## Sources du plan d'étude
+
+| Source | Utilisée dans | Statut |
+|---|---|---|
+| Khanal, A., Tao, Y., Zhou, J. (2026). *Beyond pass@1: A Reliability Science Framework for Long-Horizon LLM Agents*. arXiv:2603.29231. <https://arxiv.org/abs/2603.29231> | [Science de la fiabilité](reliability-science.qmd) | Lu (résumé et texte HTML). Deux incohérences internes relevées et signalées. |
+| *Evaluating Deep Agents using LangSmith on AWS*. AWS Machine Learning Blog. <https://aws.amazon.com/blogs/machine-learning/evaluating-deep-agents-using-langsmith-on-aws/> | [Pratiques d'évaluation](eval-practices.qmd) | **Non lu** : la page ne renvoyait que la navigation du site. Non résumé. |
+| Moreira, V. (2026). *Agent Evaluation Readiness Checklist*. LangChain. <https://www.langchain.com/blog/agent-evaluation-readiness-checklist> | [Pratiques d'évaluation](eval-practices.qmd), [Le golden set](golden-set.qmd) | Lu intégralement (37 items). |
+| Yehudai, A. et al. (2025, rév. 2026). *Survey on Evaluation of LLM-based Agents*. ACL Findings. arXiv:2503.16416. <https://arxiv.org/abs/2503.16416> | [Taxonomie](evaluation-taxonomy.qmd) | Lu (hors liste de références). |
+
+## Sources complémentaires
+
+| Source | Utilisée dans |
+|---|---|
+| Grace, M., Hadfield, J., Olivares, R., De Jonghe, J. (2026). *Demystifying evals for AI agents*. Anthropic Engineering. <https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents> | Vocabulaire, `pass^k`, types d'évaluateurs, feuille de route |
+| Chen, M. et al. (2021). *Evaluating Large Language Models Trained on Code*. arXiv:2107.03374. | Estimateur non biaisé de `pass@k` |
+| Wilson, E. B. (1927). Probable inference, the law of succession, and statistical inference. *JASA*, 22(158). | Intervalles de confiance |
+| Cohen, J. (1960). A coefficient of agreement for nominal scales. *Educational and Psychological Measurement*, 20(1). | Kappa de Cohen |
+| Documentation de l'API Claude (modèles, sortie structurée, paramètres d'échantillonnage). <https://platform.claude.com/docs> | Implémentation du juge |
+
+## Chiffres volontairement absents
+
+Le plan d'étude citait plusieurs chiffres de marché (taux d'échec des agents en production, levées de
+fonds, écart labo-production) attribués à des sources secondaires. Faute d'avoir pu les vérifier à la
+source, ce site ne les reprend pas.
+
+## Code de ce dépôt
+
+| Fichier | Rôle |
+|---|---|
+| `src/agent_evals/golden.py` | Schéma et chargement du golden set |
+| `src/agent_evals/guardrails.py` | Garde-fou de citation |
+| `src/agent_evals/judge_prompt.py`, `judge.py` | Rubrique et appel du juge |
+| `src/agent_evals/cache.py`, `evaluators.py` | Cache de verdicts, modes replay, live, auto |
+| `src/agent_evals/harness.py`, `cli.py` | Agrégation, gate, codes de sortie |
+| `src/agent_evals/reliability.py` | `pass@k`, `pass^k`, RDC, VAF, GDS, MOP |
+| `src/agent_evals/metrics.py`, `stability.py` | Accord, kappa, Wilson, stabilité du juge |
+| `src/agent_evals/monitoring.py` | Simulation de trafic et signaux de dérive |
+| `src/agent_evals/i18n.py`, `plots.py`, `tables.py` | Libellés FR/EN et figures |
