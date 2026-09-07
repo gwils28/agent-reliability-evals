@@ -1,0 +1,175 @@
+---
+title: "Taxonomy of agent evaluation"
+subtitle: "Yehudai et al.'s map: what to evaluate, at what granularity, with which tools, and what is still missing"
+---
+
+::: {.tldr}
+**TL;DR.** The *Survey on Evaluation of LLM-based Agents* (Yehudai et al., 2025, revised 2026)
+organises the field along five perspectives: core **capabilities** (planning, tool calling,
+self-reflection, memory), **application-specific agents** (web, software engineering, science,
+conversation), **generalist agents**, the **dimensions** that define a benchmark, and evaluation
+**frameworks** with their granularities (final response, stepwise, trajectory). This map helps you
+*name* precisely what you evaluate, and see what you do not.
+:::
+
+## The map
+
+```{mermaid}
+%%| fig-cap: "The five perspectives of Yehudai et al.'s survey, with a few benchmarks cited by the authors."
+mindmap
+  root((Evaluating an LLM agent))
+    Capabilities
+      Planning and multi-step reasoning
+        PlanBench, FlowBench, Natural Plan
+      Function calling and tools
+        BFCL, ToolBench, NESTFUL
+      Self-reflection
+        LLF-Bench, Reflection-Bench
+      Memory
+        episodic, semantic, procedural
+        LoCoMo, StreamBench
+    Application agents
+      Web
+        WebArena, Mind2Web, WebVoyager
+      Software engineering
+        SWE-bench Verified, Terminal-Bench
+      Science
+        ideation, experiment design, code, review
+      Conversation
+        τ-bench, τ²-bench, MultiWOZ
+    Generalist agents
+      GAIA, OSWorld, AppWorld
+      HAL, Harbor, Exgentic
+    Benchmark dimensions
+      Data curation
+      Static or dynamic environment
+      Code, tool or GUI interface
+      Completion metric
+      Safety and robustness
+    Frameworks
+      Final response
+      Stepwise
+      Trajectory
+```
+
+## Perspective 1: core capabilities
+
+The survey starts from the building blocks an agent uses, regardless of its domain:
+
+| Capability | What is evaluated | Example benchmarks cited |
+|---|---|---|
+| Planning and multi-step reasoning | Decomposing a task, ordering steps, multi-hop reasoning | HotpotQA, PlanBench, AutoPlanBench, FlowBench, ACPBench, Natural Plan |
+| Function calling and tool use | Choosing the tool, filling its arguments, chaining calls | ToolAlpaca, ToolBench, BFCL v1 to v3, NESTFUL, ComplexFuncBench |
+| Self-reflection | Correcting its own output from feedback | LLF-Bench, LLM-Evolve, Reflection-Bench |
+| Memory | Retaining and reusing information (episodic, semantic, procedural) | StreamBench, LoCoMo, QUALITY, NarrativeQA |
+
+The authors note that self-reflection still lacks a standardised benchmark, which they call a
+critical gap.
+
+## Perspective 2: application-specific agents
+
+| Domain | Highlights reported by the survey |
+|---|---|
+| **Web** | From offline (Mind2Web) to sandboxed online (WebArena) and the live web (WebVoyager); Online-Mind2Web presented as a stricter alternative to WebVoyager |
+| **Software engineering** | SWE-bench and its variants, including SWE-bench Verified (500 samples) described as the de facto benchmark; SWE-Lancer (1,400 freelance tasks); SWE-bench Pro (1,865 tasks, 41 repositories) |
+| **Science** | Ideation, experiment design (AAAR-1.0), code generation (SciCode, ScienceAgentBench, CORE-Bench, PaperBench), peer review; and a *deep research* subsection |
+| **Conversation** | MultiWOZ, τ-bench and τ²-bench, IntellAgent: the agent must follow business policies while holding a dialogue |
+
+A point noted while reading: the survey gives SWE-bench Pro scores "below 25% Pass@1" in one section
+and a state of the art "around 46%" in an appendix. Benchmark numbers move fast; always go back to
+the dated source.
+
+## Perspective 3: generalist agents
+
+GAIA, Gaia2, OSWorld, AppWorld and Windows Agent Arena test agents on open-ended tasks mixing
+navigation, tools and reasoning. Unification efforts (HAL, Harbor, Exgentic) aim to compare agents
+under homogeneous conditions.
+
+## Perspective 4: benchmark dimensions
+
+This is the most directly useful part for designing your own evaluation. The survey describes five
+dimensions:
+
+| Dimension | Options | Where this repository sits |
+|---|---|---|
+| **Data curation** | human, hybrid, synthetic | Human: 15 cases written and labelled by hand |
+| **Environment** | static (cached traces, like Mind2Web) or dynamic (live or simulated) | Static: context and answer frozen in the golden set |
+| **Interface** | code and terminal, tools (schema-constrained calls), GUI | Not applicable: we evaluate the answer, not the interaction |
+| **Metric** | completion via unit tests, state matching, answer matching | Binary LLM faithfulness judge + deterministic guardrail |
+| **Safety and robustness** | often `pass^k` for robustness; safety metrics rare | Judge stability over 3 runs; traps against leniency |
+
+The survey's remark on robustness echoes the [Reliability science](reliability-science.qmd) chapter:
+it is "often quantified via `pass^k`", the share of tasks solved across all *k* runs.
+
+## Perspective 5: frameworks and granularities
+
+The survey lists evaluation platforms (LangSmith, Langfuse, Vertex AI, Arize, Galileo, Patronus AI,
+W&B Weave, LangChain AgentEvals, Databricks Mosaic AI, among others) and classifies them by
+**granularity**:
+
+```{mermaid}
+%%| fig-cap: "The three evaluation granularities, from least to most detailed."
+flowchart LR
+  subgraph F["Final response"]
+    f1["LLM judge on the output<br/>cheap<br/>blind to steps"]
+  end
+  subgraph S["Stepwise"]
+    s1["Each generation,<br/>tool call, routing<br/>judged separately"]
+  end
+  subgraph T["Trajectory"]
+    t1["Reference-based: exact, partial,<br/>unordered matching<br/>Reference-free: coherence,<br/>efficiency, goal direction"]
+  end
+  F --> S --> T
+  HERE(["This repository"]) -.-> F
+```
+
+Our harness evaluates the **final response**, the cheapest granularity, which fits a one-question
+RAG agent. For an agent chaining tools over dozens of steps, the final response is no longer enough:
+you need stepwise or trajectory evaluation, without penalising a route different from the planned
+one (the "outcome over path" of [Eval practices](eval-practices.qmd)).
+
+LangChain's checklist proposes a similar three-level split: *run* (one step), *trace* (a full turn),
+*thread* (several turns), with the advice to start at the trace level.
+
+## What is still missing
+
+The survey identifies five research directions:
+
+1. **More granular evaluation**: standardised, fine-grained, step-by-step metrics.
+2. **Cost and efficiency**: tokens, API spend, inference time, resources, rarely reported today.
+3. **Scaling and automation**: synthetic data, LLM or agent as a judge.
+4. **Safety and compliance**: robustness to adversarial inputs, bias, policy compliance, multi-agent
+   risks.
+5. **Decoupling the LLM from the harness**: varying model and scaffold independently.
+
+The authors add that frameworks cannot yet support root-cause analysis across many runs, and that
+the cost of evaluation itself is overlooked. This repository's verdict cache and the online judge
+cost estimate are two small answers to that last point.
+
+## Placing a project on the map
+
+To frame an evaluation, answer five questions, each drawn from one of the survey's perspectives:
+
+| Question | For this repository |
+|---|---|
+| Which **capability** is at stake? | Grounding an answer in a retrieved context (RAG) |
+| Which application **domain**? | Documentation assistant, close to single-turn conversation |
+| Which **environment**? | Static offline; live traffic in production |
+| Which **granularity**? | Final response (trace) |
+| Which **robustness**? | Judge stability (`pass^k` over 3 runs), traps, drift monitoring |
+
+## Key takeaways
+
+- Five perspectives: capabilities, applications, generalists, benchmark dimensions, frameworks.
+- Three granularities: final response, stepwise, trajectory; pick the cheapest one that sees the
+  failure you care about.
+- The acknowledged gaps (cost, safety, granularity, root causes) are all points to address
+  explicitly in a project.
+
+## Sources
+
+- Yehudai, A., Eden, L., Li, A., Uziel, G., Zhao, Y., Bar-Haim, R., Cohan, A.,
+  Shmueli-Scheuer, M. (2025, rev. 2026). *Survey on Evaluation of LLM-based Agents*. ACL Findings.
+  arXiv:2503.16416. <https://arxiv.org/abs/2503.16416>
+- Moreira, V. (2026). *Agent Evaluation Readiness Checklist*. LangChain.
+  <https://www.langchain.com/blog/agent-evaluation-readiness-checklist>
