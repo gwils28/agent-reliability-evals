@@ -47,3 +47,23 @@ def case_card(case) -> str:
         f"**{t('golden.col.question')}.** {case.question}\n\n{passages}\n\n"
         f"**{t('golden.col.answer')}.** {case.answer}\n"
     )
+
+
+def glossary(path, lang: str) -> str:
+    """Render ``GLOSSARY.md`` (columns EN | FR | def EN | def FR) for one language."""
+    from pathlib import Path
+
+    rows = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) != 4 or cells[0] in ("EN", "") or set(cells[0]) <= {"-"}:
+            continue
+        en, fr, def_en, def_fr = cells
+        rows.append(
+            [f"**{fr}**", f"*{en}*", def_fr] if lang == "fr" else [f"**{en}**", f"*{fr}*", def_en]
+        )
+    rows.sort(key=lambda r: r[0].lower())
+    headers = (
+        ["Terme", "English", "Définition"] if lang == "fr" else ["Term", "Français", "Definition"]
+    )
+    return markdown_table(headers, rows)

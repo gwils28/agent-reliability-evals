@@ -1,0 +1,17 @@
+---
+title: "Glossary"
+subtitle: "Reference FR/EN terminology"
+---
+
+::: {.tldr}
+**TL;DR.** The site's terms, with their French equivalent. The single source is the repository's `GLOSSARY.md` file: this table is generated from it on every build.
+:::
+
+```{python}
+#| echo: false
+#| output: asis
+from agent_evals.i18n import set_lang
+from agent_evals.tables import glossary
+set_lang("en")
+print(glossary("../../GLOSSARY.md", "en"))
+```

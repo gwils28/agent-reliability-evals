@@ -4,7 +4,8 @@ Fails (exit 1) when:
 * a source page exists in one language and not in the other;
 * a page with Python cells does not call ``set_lang`` with its own language;
 * a rendered page exists in ``fr/`` and not in ``en/`` (or the reverse);
-* the root READMEs do not link to each other.
+* the root READMEs do not link to each other;
+* ``GLOSSARY.md`` is missing or has a row without both terms and both definitions.
 """
 
 from __future__ import annotations
@@ -64,16 +65,32 @@ def check_readmes(errors: list[str]) -> None:
         errors.append("README.fr.md does not link to README.md")
 
 
+def check_glossary(errors: list[str]) -> int:
+    path = ROOT / "GLOSSARY.md"
+    if not path.exists():
+        errors.append("GLOSSARY.md is missing")
+        return 0
+    rows = [line for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("|")]
+    terms = 0
+    for line in rows[2:]:  # skip header and separator
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) != 4 or not all(cells):
+            errors.append(f"GLOSSARY.md: incomplete row: {line[:60]}")
+        terms += 1
+    return terms
+
+
 def main() -> int:
     errors: list[str] = []
     n_sources = check_sources(errors)
     n_outputs = check_outputs(errors)
     check_readmes(errors)
+    n_terms = check_glossary(errors)
     for error in errors:
         print(f"parity: {error}", file=sys.stderr)
     if errors:
         return 1
-    print(f"parity: OK ({n_sources} source pairs, {n_outputs} rendered pairs)")
+    print(f"parity: OK ({n_sources} source pairs, {n_outputs} rendered pairs, {n_terms} terms)")
     return 0
 
 

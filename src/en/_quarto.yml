@@ -43,6 +43,7 @@ website:
       - section: "Reference"
         contents:
           - evaluation-taxonomy.qmd
+          - glossary.qmd
           - references.qmd
   page-footer:
     left: "Wilson Goma, 2026. MIT License."
