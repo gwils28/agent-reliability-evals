@@ -1,10 +1,14 @@
 ---
 title: "Le harness d'évaluation"
 subtitle: "Deux évaluateurs, quatre métriques, un gate qui échoue comme un test unitaire"
+format:
+  html: default
+  ipynb: default
 ---
 
 ```{python}
-#| include: false
+#| output: false
+#| code-summary: "Setup"
 import inspect
 from agent_evals.i18n import set_lang
 from agent_evals import plots, guardrails, judge_prompt

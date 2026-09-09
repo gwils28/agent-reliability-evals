@@ -1,10 +1,14 @@
 ---
 title: "The eval harness"
 subtitle: "Two evaluators, four metrics, a gate that fails like a unit test"
+format:
+  html: default
+  ipynb: default
 ---
 
 ```{python}
-#| include: false
+#| output: false
+#| code-summary: "Setup"
 import inspect
 from agent_evals.i18n import set_lang
 from agent_evals import plots, guardrails, judge_prompt
