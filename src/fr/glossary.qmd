@@ -1,0 +1,17 @@
+---
+title: "Glossaire"
+subtitle: "Terminologie FR/EN de référence"
+---
+
+::: {.tldr}
+**En bref.** Les termes du site, avec leur équivalent anglais. La source unique est le fichier `GLOSSARY.md` du dépôt : ce tableau est généré à partir de lui à chaque build.
+:::
+
+```{python}
+#| echo: false
+#| output: asis
+from agent_evals.i18n import set_lang
+from agent_evals.tables import glossary
+set_lang("fr")
+print(glossary("../../GLOSSARY.md", "fr"))
+```

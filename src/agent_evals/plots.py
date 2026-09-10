@@ -13,7 +13,7 @@ from __future__ import annotations
 import matplotlib.pyplot as plt
 from matplotlib.patches import Patch
 
-from agent_evals.i18n import t
+from agent_evals.i18n import num, pct, t
 
 SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2"]
 GOOD, WARNING, CRITICAL = "#0aac23", "#fbb315", "#dc3c3d"
@@ -114,7 +114,7 @@ def plot_degradation_curve(points, threshold=0.85, n_positives=11):
     ax.text(
         max(ks),
         threshold + 0.01,
-        t("common.threshold", value=threshold),
+        t("common.threshold", value=num(threshold)),
         ha="right",
         va="bottom",
         color=INK_2,
@@ -124,7 +124,7 @@ def plot_degradation_curve(points, threshold=0.85, n_positives=11):
     for k, r in points:
         passed = r >= threshold
         ax.annotate(
-            f"{r:.2f}",
+            num(r),
             (k, r),
             textcoords="offset points",
             xytext=(0, 8),
@@ -215,7 +215,7 @@ def report_tiles(report) -> str:
     """Stat tiles for the four aggregate metrics of a harness run."""
     s = report.summary()
     keys = ["faithfulness_rate", "citation_pass_rate", "trap_detection_rate", "case_pass_rate"]
-    items = [(f"{s[k]:.2f}", t(f"harness.metric.{k}")) for k in keys]
+    items = [(num(s[k]), t(f"harness.metric.{k}")) for k in keys]
     gate = t("common.pass") if report.exit_code == 0 else t("common.fail")
     items.append((f"exit {report.exit_code}", f"gate: {gate}"))
     return kpi_tiles(items)
@@ -235,7 +235,7 @@ def plot_pass_k_curves(ps=(0.6, 0.75, 0.9), k_max=10):
             ys = [fn(p, k) for k in ks]
             ax.plot(ks, ys, color=color, marker="o", ms=4, label=t("rel.passk.p", p=p))
             ax.annotate(
-                f"{ys[-1]:.2f}",
+                num(ys[-1]),
                 (ks[-1], ys[-1]),
                 textcoords="offset points",
                 xytext=(6, 0),
@@ -273,7 +273,7 @@ def plot_reported_decay():
     for ys, dy in ((pass1, -14), (iid3, -14), (gds, 8)):
         for x, y in zip(xs, ys, strict=True):
             ax.annotate(
-                f"{y:.2f}",
+                num(y),
                 (x, y),
                 textcoords="offset points",
                 xytext=(0, dy),
@@ -309,7 +309,9 @@ def plot_meltdown(actions, w=5, theta=1.711):
     top.set_title(t("rel.mop.title"))
     bottom.plot(steps, h, color=SERIES[0])
     bottom.axhline(theta, color=INK_2, ls="--", lw=1)
-    bottom.text(0, theta + 0.05, t("rel.mop.threshold", value=theta), color=INK_2, fontsize=8)
+    bottom.text(
+        0, theta + 0.05, t("rel.mop.threshold", value=num(theta, 3)), color=INK_2, fontsize=8
+    )
     if onset is not None:
         for ax in (top, bottom):
             ax.axvline(onset, color=CRITICAL, lw=1.5)
@@ -433,7 +435,7 @@ def plot_gate_flip(threshold=0.85, n=11, ms=(11, 10, 9)):
     fig, ax = plt.subplots(figsize=(7.5, 3.8))
     for color, m in zip(SERIES, ms, strict=False):
         ys = [gate_flip_probability(n, m, e, threshold) for e in eps]
-        label = t("judge.flip.series", m=m, rate=f"{m / n:.2f}")
+        label = t("judge.flip.series", m=m, rate=num(m / n))
         ax.plot([e * 100 for e in eps], ys, color=color, label=label)
     ax.axvline(5, color=INK_2, lw=1, ls=":")
     ax.set_xlabel(t("judge.flip.x") + " (%)")
@@ -454,7 +456,7 @@ def plot_wilson_lower_bound(threshold=0.85, here=11, observed=(1.0, 0.95)):
     fig, ax = plt.subplots(figsize=(7.5, 3.8))
     for color, p in zip(SERIES, observed, strict=False):
         lows = [wilson_interval(p * n, n)[0] for n in ns]
-        ax.plot(ns, lows, color=color, label=t("judge.wilson.lower", p=f"{p:.0%}"))
+        ax.plot(ns, lows, color=color, label=t("judge.wilson.lower", p=pct(p)))
         crossing = next((n for n, lo in zip(ns, lows, strict=True) if lo >= threshold), None)
         if crossing:
             ax.scatter([crossing], [threshold], color=color, zorder=4, s=30)
@@ -470,7 +472,7 @@ def plot_wilson_lower_bound(threshold=0.85, here=11, observed=(1.0, 0.95)):
     ax.text(
         ns[-1],
         threshold + 0.01,
-        t("common.threshold", value=threshold),
+        t("common.threshold", value=num(threshold)),
         ha="right",
         va="bottom",
         color=INK_2,
@@ -479,7 +481,7 @@ def plot_wilson_lower_bound(threshold=0.85, here=11, observed=(1.0, 0.95)):
     lo_here = wilson_interval(here, here)[0]
     ax.scatter([here], [lo_here], color=CRITICAL, zorder=5, marker="X", s=60)
     ax.annotate(
-        f"{t('judge.wilson.here')}: {lo_here:.2f}",
+        f"{t('judge.wilson.here')}: {num(lo_here)}",
         (here, lo_here),
         textcoords="offset points",
         xytext=(8, -12),
@@ -577,7 +579,7 @@ def plot_monitoring_dashboard(signals, rolling, alerts, shift_day, threshold=0.8
     ax_faith.text(
         days[0],
         threshold - 0.005,
-        t("common.threshold", value=threshold),
+        t("common.threshold", value=num(threshold)),
         fontsize=8,
         color=INK_2,
         va="top",
@@ -618,7 +620,10 @@ def plot_monitoring_dashboard(signals, rolling, alerts, shift_day, threshold=0.8
 def matplotlib_percent():
     from matplotlib.ticker import PercentFormatter
 
-    return PercentFormatter(xmax=1, decimals=0)
+    from agent_evals.i18n import get_lang
+
+    symbol = " %" if get_lang() == "fr" else "%"
+    return PercentFormatter(xmax=1, decimals=0, symbol=symbol)
 
 
 def plot_alert_timeline(alerts, shift_day, n_days):
@@ -742,7 +747,7 @@ def plot_detection_lag(results):
         )
         for r, y in zip(rates, ys, strict=True):
             ax.annotate(
-                f"{y:.1f}",
+                num(y, 1),
                 (r * 100, y),
                 textcoords="offset points",
                 xytext=(0, 8),
@@ -752,7 +757,7 @@ def plot_detection_lag(results):
             )
     ax.set_xscale("log")
     ax.set_xticks([r * 100 for r in rates])
-    ax.set_xticklabels([f"{r:.0%}" for r in rates])
+    ax.set_xticklabels([pct(r) for r in rates])
     ax.set_xlabel(t("mon.sampling.x"))
     ax.set_ylabel(t("mon.sampling.y"))
     ax.set_ylim(0, max(results[r]["critical"] for r in rates) * 1.2)

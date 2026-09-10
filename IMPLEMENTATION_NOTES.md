@@ -29,3 +29,24 @@ What changed with respect to the study plan and `SPEC.md`, and why. Newest last.
   returned navigation only, twice). The docs say so instead of summarising it from memory.
 - Reported numbers from Khanal et al. (2026) are quoted as published. Two internal inconsistencies
   of the paper (VAF definition, step limit) are pointed out in the chapter.
+
+## 2026-08-27 to 2026-09-10: judge reliability, monitoring, polish
+- **Stability is measured, not configured.** `agent-evals stability --runs 3` judges the 21 items
+  three times without the cache; exit 0 only if every item gets identical verdicts. Not run yet
+  (no credentials): the docs say so and plot the report as soon as `reports/stability.json` exists.
+- **Why a noisy judge matters.** `metrics.gate_flip_probability` shows that, with 10/11 truly
+  faithful answers, a judge flipping 5% of verdicts makes two gate runs disagree about 47% of the
+  time. This motivates replaying frozen verdicts in CI.
+- **Sample size.** A perfect 11/11 only proves faithfulness above 0.74 (Wilson, 95%). The gate is
+  documented as a regression detector, not a statistical proof of quality.
+- **Monitoring is a simulation.** `monitoring.py` generates synthetic traffic with a topic shift on
+  day 38. Upstream signals (out-of-distribution inputs, reranker PSI) fire within 0 to 2 days;
+  rolling faithfulness warns at +6 days and becomes statistically significant at +16 days.
+  Increasing the judge sampling rate does not move the warning (bounded by the 7-day window and
+  the ramp of the drift); it brings the critical alert forward.
+- **Unverified market figures** quoted in the study plan (agent failure rates, funding rounds,
+  lab-to-production gap) are left out of the docs.
+- **French typography** in figures and tables: decimal comma and `5 %` through `i18n.num` and
+  `i18n.pct`.
+- **Notebook.** The harness chapter is also rendered as `harness-lab.ipynb`; the setup cell is
+  visible (folded) so the notebook runs on its own.

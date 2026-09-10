@@ -6,7 +6,7 @@ subtitle: "Qui évalue l'évaluateur ? Reproductibilité sans température, acco
 ```{python}
 #| include: false
 from pathlib import Path
-from agent_evals.i18n import set_lang, t
+from agent_evals.i18n import set_lang, t, num
 from agent_evals import plots
 from agent_evals.cache import VerdictCache
 from agent_evals.golden import load_golden
@@ -64,9 +64,9 @@ plots.plot_confusion(cm);
 #| echo: false
 #| output: asis
 print(plots.kpi_tiles([
-    (f"{cm.recall:.2f}", t("judge.kpi.recall")),
-    (f"{cm.precision:.2f}", t("judge.kpi.precision")),
-    (f"{cm.cohen_kappa:.2f}", t("judge.kpi.kappa")),
+    (num(cm.recall), t("judge.kpi.recall")),
+    (num(cm.precision), t("judge.kpi.precision")),
+    (num(cm.cohen_kappa), t("judge.kpi.kappa")),
     (f"{cm.n}", t("judge.kpi.n")),
 ]))
 ```
@@ -195,7 +195,7 @@ plots.plot_wilson_lower_bound();
 #| echo: false
 #| output: asis
 lo, hi = wilson_interval(11, 11)
-print(f"Un score parfait sur nos 11 positifs donne un intervalle [{lo:.2f} ; {hi:.2f}]. Il faut "
+print(f"Un score parfait sur nos 11 positifs donne un intervalle [{num(lo)} ; {num(hi)}]. Il faut "
       "environ 23 cas tous réussis, ou une cinquantaine de cas à 95 %, pour que la borne basse "
       "dépasse 0,85. Le gate de ce dépôt est donc un **détecteur de régression** (il échoue quand "
       "une réponse connue se dégrade), pas une preuve statistique de qualité.")

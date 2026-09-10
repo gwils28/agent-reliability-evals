@@ -54,3 +54,10 @@ def test_harness_figures_render_in_both_languages(lang):
     ]
     assert all(fig.axes[0].get_title(loc="left") for fig in figures)
     plt.close("all")
+
+
+def test_numbers_follow_the_language():
+    i18n.set_lang("fr")
+    assert i18n.num(0.85) == "0,85" and i18n.pct(0.05) == "5 %"
+    i18n.set_lang("en")
+    assert i18n.num(0.85) == "0.85" and i18n.pct(0.05) == "5%"
