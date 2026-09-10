@@ -82,10 +82,6 @@ LABELS: dict[str, dict[str, str]] = {
         "fr": "Plus la tâche est longue, moins l'agent est fiable",
         "en": "The longer the task, the less reliable the agent",
     },
-    "rel.decay.subtitle": {
-        "fr": "Moyenne sur 10 modèles, scaffold ReAct (Khanal et al., 2026, tables 8 et 9)",
-        "en": "Mean over 10 models, ReAct scaffold (Khanal et al., 2026, tables 8 and 9)",
-    },
     "rel.decay.pass1": {"fr": "pass@1 (rapporté)", "en": "pass@1 (reported)"},
     "rel.decay.gds": {
         "fr": "GDS, crédit partiel (rapporté)",
@@ -262,3 +258,15 @@ def t(key: str, **fmt) -> str:
     except KeyError as exc:
         raise KeyError(f"missing label {key!r} for language {_current!r}") from exc
     return text.format(**fmt) if fmt else text
+
+
+def num(x: float, digits: int = 2) -> str:
+    """Format a number with the decimal separator of the current language."""
+    text = f"{x:.{digits}f}"
+    return text.replace(".", ",") if _current == "fr" else text
+
+
+def pct(x: float, digits: int = 0) -> str:
+    """Format a share as a percentage: ``5 %`` in French, ``5%`` in English."""
+    value = num(x * 100, digits)
+    return f"{value} %" if _current == "fr" else f"{value}%"

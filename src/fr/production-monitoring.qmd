@@ -5,7 +5,7 @@ subtitle: "Détecter qu'un agent RAG se dégrade, en continu, sans labels de vé
 
 ```{python}
 #| include: false
-from agent_evals.i18n import set_lang
+from agent_evals.i18n import set_lang, num, pct
 from agent_evals import plots
 from agent_evals.monitoring import (
     TrafficConfig, simulate_traffic, compute_signals, rolling_faithfulness, detect_alerts,
@@ -172,15 +172,15 @@ per_call = in_tok / 1e6 * price_in + out_tok / 1e6 * price_out
 rows = []
 for r in (0.01, 0.02, 0.05, 0.1, 0.2):
     calls = cfg.daily_requests * r
-    rows.append(f"| {r:.0%} | {calls:.0f} | {calls * per_call * 30:.2f} $ | "
-                f"{results[r]['warning']:.1f} j | {results[r]['critical']:.1f} j |")
+    rows.append(f"| {pct(r)} | {calls:.0f} | {num(calls * per_call * 30)} $ | "
+                f"{num(results[r]['warning'], 1)} j | {num(results[r]['critical'], 1)} j |")
 print("| Échantillon | Appels juge / jour | Coût juge / mois (estimé) | Warning | Critique |")
 print("|---|---|---|---|---|")
 print("\n".join(rows))
 print(f"\n*Estimation pour 2 000 requêtes par jour, avec des hypothèses explicites : {in_tok} "
       f"tokens en entrée et {out_tok} en sortie par appel, au tarif public de Claude Opus 5.5 "
       f"({price_in:.0f} $ / {price_out:.0f} $ par million de tokens, novembre 2026), soit environ "
-      f"{per_call * 1000:.1f} $ pour 1 000 appels. À recalculer avec les tokens réellement "
+      f"{num(per_call * 1000, 1)} $ pour 1 000 appels. À recalculer avec les tokens réellement "
       "mesurés.*")
 ```
 
