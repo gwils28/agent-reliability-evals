@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Live `claude-opus-5-5` verdicts replace the hand-written seeds in the judge cache; the judge agrees
+  with every human label.
+- First 3-run stability report (`reports/stability.json`): consistency 1.000.
+- Judge prose is normalised before storage (no em dash in committed fixtures).
+- Live commands read the API key from a git-ignored `.env` (`uv run --env-file .env`).
+
 ## 0.1.0 (2026-09-10)
 
 First complete version.

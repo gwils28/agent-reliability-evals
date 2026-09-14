@@ -19,7 +19,7 @@ What changed with respect to the study plan and `SPEC.md`, and why. Newest last.
   baseline fell to 0.818. Both evaluators now always run; a case passes only if both pass.
 - **Seed verdicts.** No Anthropic credentials were available while building the repository. The
   21 cached verdicts are hand-written `seed` records (`model: seed-manual`), flagged as such in the
-  cache, its README and the docs. A live run supersedes them.
+  cache, its README and the docs. A live run supersedes them (done on 2026-09-14, see below).
 - **Exit codes.** 0 pass, 1 below threshold, 2 invalid evaluator, 3 judge unavailable: agent
   failures, evaluator failures and infrastructure failures stay distinguishable.
 
@@ -32,8 +32,8 @@ What changed with respect to the study plan and `SPEC.md`, and why. Newest last.
 
 ## 2026-08-27 to 2026-09-10: judge reliability, monitoring, polish
 - **Stability is measured, not configured.** `agent-evals stability --runs 3` judges the 21 items
-  three times without the cache; exit 0 only if every item gets identical verdicts. Not run yet
-  (no credentials): the docs say so and plot the report as soon as `reports/stability.json` exists.
+  three times without the cache; exit 0 only if every item gets identical verdicts. First run on
+  2026-09-14 (see below); the docs plot `reports/stability.json`.
 - **Why a noisy judge matters.** `metrics.gate_flip_probability` shows that, with 10/11 truly
   faithful answers, a judge flipping 5% of verdicts makes two gate runs disagree about 47% of the
   time. This motivates replaying frozen verdicts in CI.
@@ -50,3 +50,16 @@ What changed with respect to the study plan and `SPEC.md`, and why. Newest last.
   `i18n.pct`.
 - **Notebook.** The harness chapter is also rendered as `harness-lab.ipynb`; the setup cell is
   visible (folded) so the notebook runs on its own.
+
+## 2026-09-14: live judge verdicts
+- Credentials became available. `run --mode live` and `run --degrade 6 --mode live` with
+  `claude-opus-5-5`: the judge agrees with the human label on all 21 items (11 positives grounded,
+  4 traps caught, 6 degraded answers rejected), hence also with every seed verdict. Baseline gate
+  PASS at 1.000; with 6 degraded answers FAIL at 0.455 (exit 1).
+- `stability --runs 3`: 63 calls, `consistency_rate` 1.000, no unstable item.
+- The key lives in a git-ignored `.env` read with `uv run --env-file .env`, so it stays scoped to
+  this project; Claude Code is denied reading it (`.claude/settings.json`).
+- Model prose contained em dashes, which the repository bans. `judge.normalise_text` replaces them
+  with a hyphen before storage, and a test checks the committed cache.
+- Caveat: 21 items is a small sample (perfect 11/11 only bounds faithfulness above 0.74, Wilson
+  95%), and agreement with labels written by the repository author is not an independent audit.

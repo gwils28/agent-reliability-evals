@@ -240,13 +240,13 @@ The key includes the rubric version (`PROMPT_VERSION`) but not the model: switch
 deliberate refresh (`--mode live`), not a silent cache miss. The JSONL file is versioned in git: a
 verdict that changes shows up as a diff in review, like any other test fixture.
 
-::: {.callout-warning}
+::: {.callout-note}
 ## Provenance of the current verdicts
-This repository was built without Anthropic credentials. The 21 cached verdicts (15 answers and
-6 degraded answers) are therefore `seed` records (`model: seed-manual`), written by applying the
-rubric by hand, case by case. They let CI and the site replay a complete run. To replace them with
-real verdicts: `uv run agent-evals run --mode live`, then `--degrade 6 --mode live`. The `api`
-records then supersede the `seed` ones without deleting them.
+The repository was first built without Anthropic credentials, with 21 hand-written `seed` verdicts
+(`model: seed-manual`). They were then replaced by real verdicts from `claude-opus-5-5`
+(`uv run --env-file .env agent-evals run --mode live`, then `--degrade 6 --mode live`). The `api`
+records supersede the `seed` ones without deleting them, so the git history keeps both. The live
+judge agreed with every human label, and with every seed verdict.
 :::
 
 ## Key takeaways

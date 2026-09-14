@@ -45,16 +45,17 @@ reproductibilité vient de la sortie structurée, du cache versionné et d'un pr
 stabilité sur plusieurs runs.
 
 ```bash
-export ANTHROPIC_API_KEY=...                       # ou : ant auth login
-uv run agent-evals run --mode live                 # rejuge tous les cas, rafraîchit le cache
-uv run agent-evals run --degrade 6 --mode live     # idem pour les réponses dégradées
-uv run agent-evals stability --runs 3              # 63 appels, écrit reports/stability.json
+# ANTHROPIC_API_KEY=... dans .env (ignoré par git), ou : ant auth login
+uv run --env-file .env agent-evals run --mode live                 # rejuge tous les cas, rafraîchit le cache
+uv run --env-file .env agent-evals run --degrade 6 --mode live  # idem pour les réponses dégradées
+uv run --env-file .env agent-evals stability --runs 3  # 63 appels, écrit reports/stability.json
 ```
 
-> **Provenance des verdicts versionnés.** Le dépôt a été construit sans identifiants Anthropic : les
-> 21 verdicts de `data/judge_cache/` sont des enregistrements `seed` rédigés à la main
-> (`model: seed-manual`), signalés comme tels. La CI et le site les rejouent. Un run live les
-> remplace.
+> **Provenance des verdicts versionnés.** Les 21 verdicts de `data/judge_cache/` ont été produits
+> par `claude-opus-5-5` (`source: api`) le 14/09/2026. Ils concordent avec les labels humains sur tous
+> les items, et le protocole de stabilité sur 3 runs n'a trouvé aucun item instable
+> (`reports/stability.json`). Les 21 anciens enregistrements `seed` rédigés à la main restent dans le
+> fichier pour l'historique ; le dernier enregistrement d'une clé l'emporte.
 
 ## Organisation du dépôt
 

@@ -51,15 +51,16 @@ it). Current Claude models accept no `temperature`, so reproducibility comes fro
 the versioned verdict cache, and a stability protocol that measures agreement across runs.
 
 ```bash
-export ANTHROPIC_API_KEY=...                       # or: ant auth login
-uv run agent-evals run --mode live                 # re-judge every case, refresh the cache
-uv run agent-evals run --degrade 6 --mode live     # same for the degraded answers
-uv run agent-evals stability --runs 3              # 63 live calls, writes reports/stability.json
+# put ANTHROPIC_API_KEY=... in .env (git-ignored), or: ant auth login
+uv run --env-file .env agent-evals run --mode live                 # re-judge every case, refresh the cache
+uv run --env-file .env agent-evals run --degrade 6 --mode live  # same for the degraded answers
+uv run --env-file .env agent-evals stability --runs 3  # 63 live calls, writes reports/stability.json
 ```
 
-> **Provenance of the committed verdicts.** The repository was built without Anthropic credentials:
-> the 21 verdicts in `data/judge_cache/` are hand-written `seed` records (`model: seed-manual`),
-> flagged as such. CI and the docs replay them. A live run supersedes them.
+> **Provenance of the committed verdicts.** The 21 verdicts in `data/judge_cache/` were produced by
+> `claude-opus-5-5` (`source: api`) on 2026-09-14. They agree with the human labels on every item,
+> and the 3-run stability protocol found no unstable item (`reports/stability.json`). The 21 earlier
+> hand-written `seed` records stay in the file for history; the last record for a key wins.
 
 ## Repository layout
 
