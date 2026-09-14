@@ -125,8 +125,8 @@ pour chaque item si les trois verdicts concordent. C'est l'équivalent, pour l'�
 s'il obtient *k* verdicts identiques sur *k*.
 
 ```bash
-export ANTHROPIC_API_KEY=...        # ou : ant auth login
-uv run agent-evals stability --runs 3
+# ANTHROPIC_API_KEY=... dans .env (ignoré par git), ou : ant auth login
+uv run --env-file .env agent-evals stability --runs 3
 # model=claude-opus-5-5 runs=3 items=21
 # consistency_rate=... unstable=[...]
 # faithfulness per run=[..., ..., ...]

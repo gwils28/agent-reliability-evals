@@ -143,3 +143,24 @@ def test_seed_verdicts_are_flagged_as_such():
     records = list(VerdictCache())
     seeds = [r for r in records if r["source"] == "seed"]
     assert all(r["model"] == "seed-manual" for r in seeds)
+
+
+def test_judge_text_is_normalised_before_storage():
+    """Model prose may contain the em dash, which the repository bans in every file."""
+    dash = chr(0x2014)
+    verdict = Verdict(
+        reasoning=f"Claim 1: 30 days {dash} supported by P1.",
+        unsupported_claims=[f"kept 90 days {dash} contradicted"],
+        grounded="yes",
+    )
+    result = JudgeResult.from_verdict(verdict, model="m", source="api")
+    assert dash not in result.reasoning
+    assert result.reasoning == "Claim 1: 30 days - supported by P1."
+    assert result.unsupported_claims == ("kept 90 days - contradicted",)
+
+
+def test_committed_cache_has_no_em_dash():
+    from agent_evals.cache import CACHE_DIR
+
+    text = (CACHE_DIR / "groundedness-v1.jsonl").read_text(encoding="utf-8")
+    assert chr(0x2014) not in text

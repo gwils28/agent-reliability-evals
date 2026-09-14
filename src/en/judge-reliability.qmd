@@ -122,8 +122,8 @@ reports for each item whether the three verdicts agree. It is the evaluator's eq
 gets *k* identical verdicts out of *k*.
 
 ```bash
-export ANTHROPIC_API_KEY=...        # or: ant auth login
-uv run agent-evals stability --runs 3
+# ANTHROPIC_API_KEY=... in .env (git-ignored), or: ant auth login
+uv run --env-file .env agent-evals stability --runs 3
 # model=claude-opus-5-5 runs=3 items=21
 # consistency_rate=... unstable=[...]
 # faithfulness per run=[..., ..., ...]

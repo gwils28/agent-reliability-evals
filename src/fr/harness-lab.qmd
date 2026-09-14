@@ -245,13 +245,14 @@ juge est un rafraîchissement délibéré (`--mode live`), pas un défaut de cac
 fichier JSONL est versionné dans git : un verdict qui change apparaît en diff à la revue, comme
 n'importe quelle fixture de test.
 
-::: {.callout-warning}
+::: {.callout-note}
 ## Provenance des verdicts actuels
-Ce dépôt a été construit sans identifiants Anthropic. Les 21 verdicts du cache (15 réponses et
-6 réponses dégradées) sont donc des enregistrements `seed` (`model: seed-manual`), rédigés en
-appliquant la rubrique à la main, cas par cas. Ils permettent à la CI et au site de rejouer un run
-complet. Pour les remplacer par de vrais verdicts : `uv run agent-evals run --mode live`, puis
-`--degrade 6 --mode live`. Les enregistrements `api` remplacent alors les `seed` sans les effacer.
+Le dépôt a d'abord été construit sans identifiants Anthropic, avec 21 verdicts `seed` rédigés à la
+main (`model: seed-manual`). Ils ont ensuite été remplacés par de vrais verdicts de
+`claude-opus-5-5` (`uv run --env-file .env agent-evals run --mode live`, puis
+`--degrade 6 --mode live`). Les enregistrements `api` remplacent les `seed` sans les effacer :
+l'historique git garde les deux. Le juge en ligne a concordé avec tous les labels humains, et avec
+tous les verdicts seed.
 :::
 
 ## À retenir
