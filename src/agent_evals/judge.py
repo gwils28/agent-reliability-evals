@@ -34,6 +34,14 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 Source = Literal["api", "cache", "seed"]
 
 
+def normalise_text(text: str) -> str:
+    """Replace the em dash (banned in every repository file) with a plain hyphen.
+
+    Model prose often contains it, and verdicts are committed as JSONL fixtures.
+    """
+    return text.replace(chr(0x2014), "-")
+
+
 class JudgeError(RuntimeError):
     """The judge could not produce a verdict (refusal, API error, invalid output)."""
 
@@ -54,8 +62,8 @@ class JudgeResult:
     def from_verdict(cls, verdict: Verdict, *, model: str, source: Source, **kw) -> JudgeResult:
         return cls(
             score=verdict.score,
-            reasoning=verdict.reasoning,
-            unsupported_claims=tuple(verdict.unsupported_claims),
+            reasoning=normalise_text(verdict.reasoning),
+            unsupported_claims=tuple(normalise_text(c) for c in verdict.unsupported_claims),
             model=model,
             source=source,
             **kw,
